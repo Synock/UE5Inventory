@@ -436,6 +436,25 @@ bool UInventoryComponent::ReserveItemUse(const FGuid& Claim, EBagSlot BagSlot, i
 
 //----------------------------------------------------------------------------------------------------------------------
 
+bool UInventoryComponent::ConsumeReservedItem(const FGuid& Claim, int32 ExpectedItemId)
+{
+	const FItemUseReservation* Reservation = ItemUseReservations.Find(Claim);
+	if (!Reservation || !GetOwner()->HasAuthority())
+		return false;
+
+	UBagStorage* Bag = GetRelatedBag(Reservation->Bag);
+	const int32 Position = Reservation->TopLeft;
+	if (!Bag || Bag->GetItemAtIndex(Position) != ExpectedItemId)
+		return false;
+
+	// The transaction owning this reservation already persisted the removal.
+	ReleaseItemUse(Claim);
+	Bag->RemoveItem(Position);
+	return Bag->GetItemAtIndex(Position) != ExpectedItemId;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UInventoryComponent::ReleaseItemUse(const FGuid& Claim)
 {
 	FItemUseReservation Reservation;

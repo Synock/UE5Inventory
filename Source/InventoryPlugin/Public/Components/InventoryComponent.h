@@ -42,6 +42,7 @@ class INVENTORYPLUGIN_API UInventoryComponent : public UActorComponent
 
 public:
 	bool ReserveItemUse(const FGuid& Claim, EBagSlot BagSlot, int32 TopLeft, int32 ExpectedItemId);
+	bool ConsumeReservedItem(const FGuid& Claim, int32 ExpectedItemId);
 	void ReleaseItemUse(const FGuid& Claim);
 	bool IsItemInUse(EBagSlot BagSlot, int32 TopLeft) const;
 	static bool IsEmptyItemId(int32 ItemID) { return ItemID == INDEX_NONE; }
