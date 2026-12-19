@@ -93,6 +93,8 @@ bool FBeltMultiSlotPouchTest::RunTest(const FString& Parameters)
 	UInventoryItemEquipable* ArmorBelt = MakeItem(Owner, 81004,
 		BeltSlotBit(EEquipmentSlot::Torso) | BeltSlotBit(EEquipmentSlot::Waist), true);
 	UInventoryItemEquipable* Pouch = MakeItem(Owner, 81005, BeltSlotBit(EEquipmentSlot::WaistBag1));
+	TestFalse(TEXT("Waist coverage cannot store a tunic in the belt slot"),
+		Equipment->CanEquipItemAt(ArmorBelt, EEquipmentSlot::Waist));
 	Equipment->EquipItem(ArmorBelt, EEquipmentSlot::Torso);
 	TestTrue(TEXT("Multi-slot armor covers Waist"), Equipment->GetItemCoveringSlot(EEquipmentSlot::Waist) == ArmorBelt);
 	TestTrue(TEXT("Multi-slot Waist coverage supports a pouch"),

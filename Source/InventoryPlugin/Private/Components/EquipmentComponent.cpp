@@ -1287,21 +1287,9 @@ bool UEquipmentComponent::IsEquipmentItemInUse(EEquipmentSlot Slot) const
 bool UEquipmentComponent::CanEquipItemAt(const UInventoryItemEquipable* Item, EEquipmentSlot InSlot,
 	const FGuid& IgnoredReservation) const
 {
-	const int32 SlotIndex = static_cast<int32>(InSlot);
-	if (!Item || InSlot == EEquipmentSlot::Unknown || InSlot >= EEquipmentSlot::Last ||
-		!Equipment.IsValidIndex(SlotIndex))
+	if (!Item || !Item->CanEquipInSlot(InSlot))
 		return false;
 
-	const uint32 TargetBit = 1u << static_cast<uint32>(SlotIndex);
-	if ((static_cast<uint32>(Item->EquipableSlotBitMask) & TargetBit) == 0)
-		return false;
-	if (Item->MultiSlotItem && (InSlot == EEquipmentSlot::WaistBag2 || InSlot == EEquipmentSlot::BackPack2))
-		return false;
-	const uint32 WaistBit = 1u << static_cast<uint32>(EEquipmentSlot::Waist);
-	const uint32 WaistBagBit = 1u << static_cast<uint32>(EEquipmentSlot::WaistBag1);
-	if (Item->MultiSlotItem && (static_cast<uint32>(Item->EquipableSlotBitMask) & (WaistBit | WaistBagBit)) ==
-		(WaistBit | WaistBagBit) && InSlot != EEquipmentSlot::Waist)
-		return false;
 	if ((InSlot == EEquipmentSlot::WaistBag1 || InSlot == EEquipmentSlot::WaistBag2) &&
 		!GetItemCoveringSlot(EEquipmentSlot::Waist))
 		return false;

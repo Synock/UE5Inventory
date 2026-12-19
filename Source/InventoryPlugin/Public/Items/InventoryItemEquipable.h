@@ -9,6 +9,7 @@
 #include "InventoryItemEquipable.generated.h"
 
 class UAnimInstance;
+enum class EEquipmentSlot : uint8;
 
 /**
  * Base class for equipable items with durability support.
@@ -30,6 +31,8 @@ public:
 	/// If true, this item will take all the slots defined in the EquipableSlotBitMask bitmask.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Inventory|Equipable")
 	bool MultiSlotItem = false;
+
+	bool CanEquipInSlot(EEquipmentSlot Slot) const;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Inventory|Shield")
 	bool Shield = false;

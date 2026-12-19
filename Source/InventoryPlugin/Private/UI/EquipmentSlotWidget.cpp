@@ -457,24 +457,7 @@ bool UEquipmentSlotWidget::CanEquipItemAtSlot(const UInventoryItemBase* InputIte
 		return false;
 	}
 
-
-	const int32 LocalAcceptableBitMask = static_cast<int32>(1u << static_cast<uint32>(InputSlot));
-
-	// Multi-slot items occupy their primary slot and all bits in EquipableSlotBitMask simultaneously.
-	// The *2 slots (WaistBag2, BackPack2) are secondary positions reserved for the item's
-	// visual overflow — they must never be the drop target for a multi-slot item.
-	if (Equipable->MultiSlotItem)
-	{
-		if (InputSlot == EEquipmentSlot::WaistBag2 || InputSlot == EEquipmentSlot::BackPack2)
-			return false;
-		const int32 CombinedWaistMask = (1u << static_cast<uint32>(EEquipmentSlot::Waist)) |
-			(1u << static_cast<uint32>(EEquipmentSlot::WaistBag1));
-		if ((Equipable->EquipableSlotBitMask & CombinedWaistMask) == CombinedWaistMask &&
-			InputSlot != EEquipmentSlot::Waist)
-			return false;
-	}
-
-	return (Equipable->EquipableSlotBitMask & LocalAcceptableBitMask) != 0;
+	return Equipable->CanEquipInSlot(InputSlot);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
