@@ -7,6 +7,8 @@
 #include "Components/InventoryComponent.h"
 #include "Components/InventoryNetComponent.h"
 #include "Components/ListView.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
 #include "Components/MerchantComponent.h"
 #include "UI/Merchant/MerchantItemListWidget.h"
 #include "UI/Merchant/MerchantItemWidget.h"
@@ -360,6 +362,64 @@ bool FMerchantInspectionWindowPositionTest::RunTest(const FString& Parameters)
 		InventoryHUDPositioning::ClampWindowPositionToViewport(FVector2D(1850.f, 1000.f), WindowSize, 1920, 1080),
 		FVector2D(1620.f, 840.f));
 
+	return true;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMerchantHoverTest,
+	"InventoryPlugin.Merchant.Regression.IconHover",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMerchantHoverTest::RunTest(const FString& Parameters)
+{
+	const FVector2D Cursor(640., 360.);
+	const FVector2D Size(300., 240.);
+	using InventoryHUDPositioning::GetPreviewPosition;
+	TestEqual(TEXT("Preview clears the pointer"), GetPreviewPosition(Cursor, Size, 1920, 1080), FVector2D(664., 384.));
+	TestEqual(TEXT("Preview flips above and left at the bottom right corner"),
+		GetPreviewPosition(FVector2D(1900., 1060.), Size, 1920, 1080), FVector2D(1576., 796.));
+	TestEqual(TEXT("Tall preview stays at the upper edge"),
+		GetPreviewPosition(Cursor, FVector2D(300., 1200.), 1920, 1080), FVector2D(664., 0.));
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Hover test world"), World))
+		return false;
+
+	UMerchantItemListWidget* List = NewObject<UMerchantItemListWidget>(World);
+	FTimerManager& Timers = World->GetTimerManager();
+	List->UpdateHover(7000, Cursor);
+	TestEqual(TEXT("First icon needs 250 ms"), Timers.GetTimerRate(List->HoverTimer), 0.25f);
+	List->UpdateHover(0, Cursor);
+	TestFalse(TEXT("Leaving early cancels the preview"), Timers.TimerExists(List->HoverTimer));
+	TestEqual(TEXT("Passing over an icon grants no grace"), List->GraceUntil, 0.);
+
+	List->UpdateHover(7000, Cursor);
+	List->HoverPreview = NewObject<UUserWidget>(World, UMerchantItemWidget::StaticClass());
+	const double BeforeLeave = FPlatformTime::Seconds();
+	List->UpdateHover(0, Cursor);
+	TestFalse(TEXT("A visible preview is dismissed immediately"), List->HoverPreview.IsValid());
+	TestTrue(TEXT("A visible preview grants 150 ms to enter the next icon"),
+		List->GraceUntil >= BeforeLeave + 0.15 && List->GraceUntil <= FPlatformTime::Seconds() + 0.15);
+
+	List->ResetHover();
+	List->bScrolling = true;
+	List->HandleFinishedScrolling();
+	TestTrue(TEXT("A scroll can resume under a stationary cursor"), List->bResumeAfterScroll);
+	TestEqual(TEXT("Scroll resume waits the full delay"), Timers.GetTimerRate(List->HoverTimer), 0.25f);
+	List->ResetHover();
+	List->HandleFinishedScrolling();
+	TestFalse(TEXT("A late layout notification cannot reopen a closed list"), Timers.TimerExists(List->HoverTimer));
+
+	List->HoveredItemID = 7000;
+	List->PointerPosition = Cursor;
+	List->CheckRefreshedStock();
+	List->UpdateHover(7001, Cursor);
+	TestFalse(TEXT("A synthetic move cannot inspect replacement stock"), Timers.TimerExists(List->HoverTimer));
+	List->UpdateHover(7001, Cursor + FVector2D(2., 0.));
+	TestEqual(TEXT("Moving again starts a fresh delay"), Timers.GetTimerRate(List->HoverTimer), 0.25f);
+	List->ResetHover();
+	World->DestroyWorld(false);
 	return true;
 }
 

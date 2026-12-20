@@ -123,6 +123,7 @@ protected:
 	virtual void NativeDestruct() override;
 
 public:
+	bool IsOverItemIcon(const FVector2D& ScreenPosition) const;
 	virtual void NativeOnListItemObjectSet(UObject* ListItemObject) override;
 
 	/**

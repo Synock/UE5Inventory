@@ -18,7 +18,35 @@ class INVENTORYPLUGIN_API UMerchantItemListWidget : public UUserWidget
 {
 	GENERATED_BODY()
 
+private:
+	TWeakObjectPtr<UUserWidget> HoverPreview;
+	FTimerHandle HoverTimer;
+	FVector2D PointerPosition = FVector2D::ZeroVector;
+	int32 HoveredItemID = 0;
+	double GraceUntil = 0.;
+	bool bScrolling = false;
+	bool bRefreshingStock = false;
+	bool bResumeAfterScroll = false;
+	int32 SuppressedItemID = 0;
+	TOptional<FVector2D> WaitForMovement;
+
+	int32 GetItemUnderCursor(const FVector2D& Position) const;
+	void UpdateHover(int32 ItemID, const FVector2D& Position);
+	void ShowHoverPreview();
+	void DismissHoverPreview();
+	void HandleListScrolled(float Offset, float DistanceRemaining);
+	void HandleFinishedScrolling();
+	void CheckRefreshedStock();
+
+#if WITH_AUTOMATION_WORKER
+	friend class FMerchantHoverTest;
+	friend class FMerchantPreviewPIECommand;
+#endif
+
 protected:
+	virtual FReply NativeOnMouseMove(const FGeometry& Geometry, const FPointerEvent& Event) override;
+	virtual FReply NativeOnPreviewMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override;
+	virtual void NativeOnMouseLeave(const FPointerEvent& Event) override;
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 
@@ -41,6 +69,9 @@ protected:
 	void HandleListItemSelectionChanged(UObject* SelectedItem);
 
 public:
+	void BeginStockRefresh();
+	void ResetHover();
+
 	/**
 	 * Append an item entry to the list.
 	 * C++ default creates a UMerchantItemData wrapper and adds it to ItemListView.

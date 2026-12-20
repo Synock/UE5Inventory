@@ -24,6 +24,7 @@
 #include "UI/Merchant/MerchantSellWidget.h"
 #include "UI/Repair/RepairWidget.h"
 #include "Blueprint/UserWidget.h"
+#include "Blueprint/WidgetLayoutLibrary.h"
 #include "GameFramework/PlayerController.h"
 #include "UObject/ObjectKey.h"
 #include "TimerManager.h"
@@ -41,6 +42,21 @@ FVector2D InventoryHUDPositioning::ClampWindowPositionToViewport(const FVector2D
 		FMath::Clamp(DesiredPosition.X, 0.f, FMath::Max(0.f, static_cast<float>(ViewportX) - DesiredSize.X)),
 		FMath::Clamp(DesiredPosition.Y, 0.f, FMath::Max(0.f, static_cast<float>(ViewportY) - DesiredSize.Y)));
 }
+
+FVector2D InventoryHUDPositioning::GetPreviewPosition(const FVector2D& Cursor, const FVector2D& Size,
+                                                     int32 ViewportX, int32 ViewportY)
+{
+	constexpr float Offset = 24.f;
+	FVector2D Position = Cursor + FVector2D(Offset, Offset);
+	if (Position.X + Size.X > ViewportX)
+		Position.X = Cursor.X - Size.X - Offset;
+	if (Position.Y + Size.Y > ViewportY)
+		Position.Y = Cursor.Y - Size.Y - Offset;
+
+	return ClampWindowPositionToViewport(Position, Size, ViewportX, ViewportY);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 
 static void ApplyWindowViewportPosition(UUserWidget* Window, FVector2D DesiredPosition)
 {
@@ -1108,7 +1124,7 @@ TSubclassOf<UUserWidget> IInventoryHUDInterface::GetItemDescriptionWidgetClass_I
 namespace
 {
 	UUserWidget* CreateDescriptionWidget(IInventoryHUDInterface* Self, const UWidget* SourceWidget,
-	                                     FVector2D& OutCursorPosition)
+	                                     FVector2D& OutCursorPosition, bool bPreview = false)
 	{
 		UObject* SelfObject = Cast<UObject>(Self);
 		if (!SelfObject)
@@ -1126,9 +1142,18 @@ namespace
 		if (!Widget)
 			return nullptr;
 
+		if (bPreview)
+		{
+			if (IInventoryItemDescriptionWidgetInterface* Description = Cast<IInventoryItemDescriptionWidgetInterface>(Widget))
+				Description->PrepareHoverPreview();
+
+			Widget->SetVisibility(ESlateVisibility::HitTestInvisible);
+			Widget->SetIsFocusable(false);
+		}
+
 		float MouseX = OutCursorPosition.X;
 		float MouseY = OutCursorPosition.Y;
-		if (PC)
+		if (PC && !bPreview)
 		{
 			PC->GetMousePosition(MouseX, MouseY);
 		}
@@ -1137,6 +1162,49 @@ namespace
 		InventoryWindowLayering::AddToViewportAboveSource(Widget, SourceWidget, 5);
 		return Widget;
 	}
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+UUserWidget* IInventoryHUDInterface::ShowItemDescriptionPreview(const UInventoryItemBase* Item, const UWidget* SourceWidget,
+                                                                   FVector2D Cursor)
+{
+	if (!Item)
+		return nullptr;
+
+	UUserWidget* Window = CreateDescriptionWidget(this, SourceWidget, Cursor, true);
+	if (!Window)
+		return nullptr;
+
+	if (!Window->IsInViewport() || !Window->Implements<UInventoryItemDescriptionWidgetInterface>())
+	{
+		Window->RemoveFromParent();
+		return nullptr;
+	}
+
+	IInventoryItemDescriptionWidgetInterface::Execute_InitDescription(Window, Item);
+	Window->SetVisibility(ESlateVisibility::HitTestInvisible);
+	Window->SetAlignmentInViewport(FVector2D::ZeroVector);
+
+	auto PositionPreview = [Cursor, WeakWindow = TWeakObjectPtr<UUserWidget>(Window)]()
+	{
+		UUserWidget* Preview = WeakWindow.Get();
+		if (!Preview || !Preview->IsInViewport() || !Preview->GetOwningPlayer())
+			return;
+
+		Preview->ForceLayoutPrepass();
+		int32 Width = 0;
+		int32 Height = 0;
+		Preview->GetOwningPlayer()->GetViewportSize(Width, Height);
+		const float Scale = UWidgetLayoutLibrary::GetViewportScale(Preview);
+		const FVector2D Size = Preview->GetDesiredSize() * Scale;
+		const FVector2D Position = InventoryHUDPositioning::GetPreviewPosition(Cursor, Size, Width, Height);
+		Preview->SetPositionInViewport(Position, true);
+	};
+
+	PositionPreview();
+	Window->GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda(PositionPreview));
+	return Window;
 }
 
 //----------------------------------------------------------------------------------------------------------------------

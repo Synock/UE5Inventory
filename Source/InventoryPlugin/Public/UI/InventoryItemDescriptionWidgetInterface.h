@@ -24,6 +24,8 @@ class INVENTORYPLUGIN_API IInventoryItemDescriptionWidgetInterface
 	GENERATED_BODY()
 
 public:
+	virtual void PrepareHoverPreview() {}
+
 	/**
 	 * Populate the widget with the given item (no durability — uses item defaults).
 	 */

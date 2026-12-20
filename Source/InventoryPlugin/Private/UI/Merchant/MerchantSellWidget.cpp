@@ -415,6 +415,7 @@ void UMerchantSellWidget::ResetMerchantSessionState()
 
 	if (ItemList)
 	{
+		ItemList->ResetHover();
 		ItemList->ClearSelection();
 		ItemList->ClearList();
 	}
@@ -545,6 +546,8 @@ void UMerchantSellWidget::Refresh()
 	if (ItemList)
 	{
 		TGuardValue<bool> RefreshGuard(bRefreshingItemList, true);
+		// Blueprint lists can replace ClearList entirely. Preserve hover identity across the whole rebuild.
+		ItemList->BeginStockRefresh();
 		ItemList->ClearList();
 		InitListFromStatic(ItemList);
 		InitListFromDynamic(ItemList);

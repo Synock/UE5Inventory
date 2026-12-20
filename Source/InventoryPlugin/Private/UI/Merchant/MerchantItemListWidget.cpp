@@ -2,6 +2,18 @@
 
 #include "UI/Merchant/MerchantItemListWidget.h"
 
+#include "Blueprint/SlateBlueprintLibrary.h"
+#include "Interfaces/InventoryHUDInterface.h"
+#include "Interfaces/InventoryPlayerInterface.h"
+#include "InventoryUtilities.h"
+#include "TimerManager.h"
+
+namespace
+{
+	constexpr float MerchantHoverDelay = 0.25f;
+	constexpr double MerchantHoverGrace = 0.15;
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 
 void UMerchantItemListWidget::NativeConstruct()
@@ -9,13 +21,26 @@ void UMerchantItemListWidget::NativeConstruct()
 	Super::NativeConstruct();
 
 	BindListViewSelection();
+
+	// The dialog can be hidden without destructing its trade tab.
+	for (UUserWidget* Owner = this; Owner; Owner = Owner->GetTypedOuter<UUserWidget>())
+	{
+		Owner->OnNativeVisibilityChanged.AddWeakLambda(this, [this](ESlateVisibility NewVisibility)
+		{
+			if (NewVisibility == ESlateVisibility::Hidden || NewVisibility == ESlateVisibility::Collapsed)
+				ResetHover();
+		});
+	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void UMerchantItemListWidget::NativeDestruct()
 {
+	ResetHover();
 	UnbindListViewSelection();
+	for (UUserWidget* Owner = this; Owner; Owner = Owner->GetTypedOuter<UUserWidget>())
+		Owner->OnNativeVisibilityChanged.RemoveAll(this);
 
 	Super::NativeDestruct();
 }
@@ -27,7 +52,9 @@ void UMerchantItemListWidget::BindListViewSelection()
 	if (!ItemListView)
 		return;
 
-	ItemListView->OnItemSelectionChanged().RemoveAll(this);
+	UnbindListViewSelection();
+	ItemListView->OnListViewScrolled().AddUObject(this, &UMerchantItemListWidget::HandleListScrolled);
+	ItemListView->OnFinishedScrolling().AddUObject(this, &UMerchantItemListWidget::HandleFinishedScrolling);
 	ItemListView->OnItemSelectionChanged().AddUObject(this, &UMerchantItemListWidget::HandleListItemSelectionChanged);
 }
 
@@ -35,8 +62,212 @@ void UMerchantItemListWidget::BindListViewSelection()
 
 void UMerchantItemListWidget::UnbindListViewSelection()
 {
-	if (ItemListView)
-		ItemListView->OnItemSelectionChanged().RemoveAll(this);
+	if (!ItemListView)
+		return;
+
+	ItemListView->OnListViewScrolled().RemoveAll(this);
+	ItemListView->OnFinishedScrolling().RemoveAll(this);
+	ItemListView->OnItemSelectionChanged().RemoveAll(this);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+int32 UMerchantItemListWidget::GetItemUnderCursor(const FVector2D& Position) const
+{
+	if (!ItemListView || !IsHovered() || !ItemListView->GetCachedGeometry().IsUnderLocation(Position))
+		return 0;
+
+	for (UUserWidget* Entry : ItemListView->GetDisplayedEntryWidgets())
+	{
+		const UMerchantItemWidget* Row = Cast<UMerchantItemWidget>(Entry);
+		if (Row && Row->IsOverItemIcon(Position))
+			return Row->GetItemID();
+	}
+
+	return 0;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+FReply UMerchantItemListWidget::NativeOnMouseMove(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+	PointerPosition = Event.GetScreenSpacePosition();
+	if (!bScrolling && !bRefreshingStock && !Event.IsTouchEvent() && !Event.IsMouseButtonDown(EKeys::RightMouseButton))
+		UpdateHover(GetItemUnderCursor(PointerPosition), PointerPosition);
+
+	return Super::NativeOnMouseMove(Geometry, Event);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::NativeOnMouseLeave(const FPointerEvent& Event)
+{
+	ResetHover();
+	Super::NativeOnMouseLeave(Event);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+FReply UMerchantItemListWidget::NativeOnPreviewMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+	if (Event.GetEffectingButton() == EKeys::RightMouseButton)
+	{
+		ResetHover();
+		SuppressedItemID = GetItemUnderCursor(Event.GetScreenSpacePosition());
+	}
+
+	return Super::NativeOnPreviewMouseButtonDown(Geometry, Event);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::UpdateHover(int32 ItemID, const FVector2D& Position)
+{
+	if (WaitForMovement.IsSet() && Position == WaitForMovement.GetValue())
+		return;
+
+	WaitForMovement.Reset();
+	if (ItemID && ItemID == SuppressedItemID)
+		return;
+
+	SuppressedItemID = 0;
+	if (ItemID == HoveredItemID)
+		return;
+
+	const double Now = FPlatformTime::Seconds();
+	if (HoverPreview.IsValid())
+		GraceUntil = Now + MerchantHoverGrace;
+
+	DismissHoverPreview();
+	if (!ItemID)
+		return;
+
+	HoveredItemID = ItemID;
+	if (Now <= GraceUntil)
+	{
+		ShowHoverPreview();
+		return;
+	}
+
+	GetWorld()->GetTimerManager().SetTimer(HoverTimer, this, &UMerchantItemListWidget::ShowHoverPreview, MerchantHoverDelay);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::ShowHoverPreview()
+{
+	const int32 ItemID = GetItemUnderCursor(PointerPosition);
+	if (bResumeAfterScroll)
+	{
+		bResumeAfterScroll = false;
+		HoveredItemID = ItemID;
+	}
+
+	if (!ItemID || ItemID != HoveredItemID || bRefreshingStock || bScrolling)
+	{
+		DismissHoverPreview();
+		return;
+	}
+
+	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+	IInventoryHUDInterface* HUD = Player ? Player->GetInventoryHUDInterface() : nullptr;
+	if (!HUD)
+		return;
+
+	FVector2D PixelPosition;
+	FVector2D ViewportPosition;
+	USlateBlueprintLibrary::AbsoluteToViewport(this, PointerPosition, PixelPosition, ViewportPosition);
+	const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(ItemID, GetWorld());
+	HoverPreview = HUD->ShowItemDescriptionPreview(Item, this, PixelPosition);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::DismissHoverPreview()
+{
+	if (UWorld* World = GetWorld())
+		World->GetTimerManager().ClearTimer(HoverTimer);
+
+	if (UUserWidget* Preview = HoverPreview.Get())
+		Preview->RemoveFromParent();
+
+	HoverPreview.Reset();
+	HoveredItemID = 0;
+	bResumeAfterScroll = false;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::ResetHover()
+{
+	DismissHoverPreview();
+	GraceUntil = 0.;
+	bScrolling = false;
+	bRefreshingStock = false;
+	SuppressedItemID = 0;
+	WaitForMovement.Reset();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::HandleListScrolled(float Offset, float DistanceRemaining)
+{
+	if (bRefreshingStock || !IsHovered())
+		return;
+
+	ResetHover();
+	bScrolling = true;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::HandleFinishedScrolling()
+{
+	// Slate also reports a finished scroll after rebuilding a stationary list.
+	if (bRefreshingStock)
+	{
+		GetWorld()->GetTimerManager().ClearTimer(HoverTimer);
+		HoverTimer = GetWorld()->GetTimerManager().SetTimerForNextTick(this, &UMerchantItemListWidget::CheckRefreshedStock);
+		return;
+	}
+
+	if (!bScrolling)
+		return;
+
+	bScrolling = false;
+	bResumeAfterScroll = true;
+	GetWorld()->GetTimerManager().SetTimer(HoverTimer, this, &UMerchantItemListWidget::ShowHoverPreview, MerchantHoverDelay);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::BeginStockRefresh()
+{
+	if (!HoveredItemID && !bScrolling && !bResumeAfterScroll)
+		return;
+
+	GetWorld()->GetTimerManager().ClearTimer(HoverTimer);
+	GraceUntil = 0.;
+	bRefreshingStock = true;
+	bScrolling = false;
+	bResumeAfterScroll = false;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantItemListWidget::CheckRefreshedStock()
+{
+	bRefreshingStock = false;
+	const int32 ItemID = GetItemUnderCursor(PointerPosition);
+	if (ItemID != HoveredItemID)
+	{
+		ResetHover();
+		WaitForMovement = PointerPosition;
+	}
+	else if (ItemID && !HoverPreview.IsValid())
+	{
+		GetWorld()->GetTimerManager().SetTimer(HoverTimer, this, &UMerchantItemListWidget::ShowHoverPreview, MerchantHoverDelay);
+	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -79,6 +310,9 @@ void UMerchantItemListWidget::ClearList_Implementation()
 #if WITH_AUTOMATION_WORKER
 	LastProgrammaticSelectionItemIDForTests = 0;
 #endif
+
+	if (!bRefreshingStock)
+		ResetHover();
 
 	if (ItemListView)
 		ItemListView->ClearListItems();

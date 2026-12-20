@@ -69,6 +69,14 @@ void UMerchantItemWidget::UpdateDisplay(const FMerchantItemDataStruct& ItemData)
 
 //----------------------------------------------------------------------------------------------------------------------
 
+bool UMerchantItemWidget::IsOverItemIcon(const FVector2D& ScreenPosition) const
+{
+	return ItemID > 0 && ItemIcon && ItemIcon->IsVisible() &&
+		ItemIcon->GetCachedGeometry().IsUnderLocation(ScreenPosition);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UMerchantItemWidget::BeginRightClickHold(const FVector2D& ScreenPosition)
 {
 	CancelRightClickHold();

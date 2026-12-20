@@ -427,6 +427,8 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintNativeEvent, BlueprintCosmetic, Category = "Inventory")
 	void DisplayItemDescription(const UInventoryItemBase* Item, float X, float Y);
 	virtual void DisplayItemDescription_Implementation(const UInventoryItemBase* Item, float X, float Y);
+	UUserWidget* ShowItemDescriptionPreview(const UInventoryItemBase* Item, const UWidget* SourceWidget,
+	                                        FVector2D Cursor);
 	virtual void DisplayItemDescriptionFromSource(const UInventoryItemBase* Item, float X, float Y,
 	                                              const UWidget* SourceWidget);
 
