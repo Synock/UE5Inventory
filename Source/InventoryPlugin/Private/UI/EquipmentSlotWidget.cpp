@@ -117,7 +117,8 @@ bool UEquipmentSlotWidget::NativeOnDrop(const FGeometry& InGeometry, const FDrag
 
 void UEquipmentSlotWidget::Refresh_Implementation()
 {
-	// Apply enabled/disabled tint to the item image before the base refresh runs.
+	InnerRefresh();
+
 	if (ItemImage)
 	{
 		const FLinearColor Tint = EnabledSlot
@@ -125,8 +126,6 @@ void UEquipmentSlotWidget::Refresh_Implementation()
 			: ItemDisabledTint;
 		ItemImage->SetBrushTintColor(FSlateColor(Tint));
 	}
-
-	InnerRefresh();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -326,6 +325,23 @@ void UEquipmentSlotWidget::InnerRefresh()
 	const UInventoryItemEquipable* Equipment = EquipmentInterface->GetEquippedItem(SlotID);
 	Item = Equipment;
 
+	// Server-side removals skip HideItem. Resolve coverage independently of widget refresh order.
+	const UInventoryItemEquipable* CoveringItem = !Equipment && EquipmentComponent
+		? EquipmentComponent->GetItemCoveringSlot(SlotID) : nullptr;
+	if (CoveringItem)
+	{
+		DisableAndRefresh(CoveringItem);
+		UpdateTooltip();
+		return;
+	}
+
+	if (bMirroringItem)
+	{
+		bMirroringItem = false;
+		EnabledSlot = true;
+		SetIsEnabled(true);
+	}
+
 	if (Equipment)
 	{
 		MaxDurability = FMath::Max(1.0f, Equipment->GetTotalDurability());
@@ -354,12 +370,6 @@ void UEquipmentSlotWidget::InnerRefresh()
 
 	UGenericSlotWidget::InnerRefresh();
 	UpdateTooltip();
-
-	// Disable all secondary slots occupied by this multi-slot item.
-	ForEachSecondarySlot(Equipment, [Equipment](UEquipmentSlotWidget& LocalSlot)
-	{
-		LocalSlot.DisableAndRefresh(Equipment);
-	});
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -372,6 +382,7 @@ void UEquipmentSlotWidget::HideItem()
 	// Re-enable every secondary slot that was mirroring this multi-slot item.
 	ForEachSecondarySlot(EquipableItem, [](UEquipmentSlotWidget& LocalSlot)
 	{
+		LocalSlot.bMirroringItem = false;
 		LocalSlot.EnabledSlot = true;
 		LocalSlot.SetIsEnabled(true);
 		LocalSlot.HideItem();
@@ -391,19 +402,15 @@ void UEquipmentSlotWidget::DisableAndRefresh(const UInventoryItemEquipable* Inpu
 	if (!InputItem)
 		return;
 
+	bMirroringItem = true;
 	SetIsEnabled(false);
 	EnabledSlot = false;
-	if (InputItem->Icon)
-	{
-		UTexture2D* Tex = InputItem->Icon;
+	if (!ItemImage)
+		return;
 
-		if (!ItemImage)
-			return;
-
-		ItemImage->SetDesiredSizeOverride({TileSize, TileSize});
-		ItemImage->SetBrushFromTexture(Tex);
-		ItemImage->SetVisibility(ESlateVisibility::Visible);
-	}
+	ItemImage->SetDesiredSizeOverride({TileSize, TileSize});
+	ItemImage->SetBrushFromTexture(InputItem->Icon);
+	ItemImage->SetVisibility(InputItem->Icon ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
 }
 
 //----------------------------------------------------------------------------------------------------------------------

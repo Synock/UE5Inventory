@@ -71,6 +71,8 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<const UInventoryItemBase> CachedTooltipItem = nullptr;
 
+	bool bMirroringItem = false;
+
 	// -------------------------------------------------------------------------
 	// Lifecycle
 	// -------------------------------------------------------------------------
@@ -99,7 +101,6 @@ protected:
 	virtual void InnerRefresh() override;
 	virtual void HideItem() override;
 
-	/** Applies the enabled/disabled tint to ItemImage then calls InnerRefresh. */
 	virtual void Refresh_Implementation() override;
 
 	// -------------------------------------------------------------------------

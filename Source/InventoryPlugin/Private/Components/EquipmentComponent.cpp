@@ -1187,59 +1187,36 @@ void UEquipmentComponent::OnRep_EquipmentDurability()
 
 void UEquipmentComponent::EquipItem(const UInventoryItemEquipable* Item, EEquipmentSlot InSlot)
 {
-	if (CanEquipItemAt(Item, InSlot))
-	{
-		Equipment[static_cast<int>(InSlot)] = Item;
-
-		// Initialize with default durability from item definition
-		int32 SlotIndex = static_cast<int>(InSlot);
-		if (EquipmentDurability.Num() <= SlotIndex)
-		{
-			EquipmentDurability.SetNum(Equipment.Num());
-		}
-
-		EquipmentDurability[SlotIndex] = Item->GetTotalDurability();
-
-		Equip(Item, InSlot);
-		EquipmentDispatcher_Server.Broadcast();
-		ItemEquipedDispatcher_Server.Broadcast(InSlot, Item);
-
-		// Plugin default: immediately update overlay for this slot
-		if (IInventoryModularCharacterInterface* ModularChar = Cast<IInventoryModularCharacterInterface>(GetOwner()))
-		{
-			if (USkeletalMesh* OverlayMesh = ModularChar->GetEquipmentOverlayMesh(InSlot, Item))
-				UpdateSingleOverlayMesh(InSlot, OverlayMesh, Item->EquipmentMeshMaterialOverride);
-		}
-	}
+	if (Item)
+		EquipItemWithDurability(Item, InSlot, Item->GetTotalDurability());
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void UEquipmentComponent::EquipItemWithDurability(const UInventoryItemEquipable* Item, EEquipmentSlot InSlot, float Durability)
 {
-	if (CanEquipItemAt(Item, InSlot))
+	if (!CanEquipItemAt(Item, InSlot))
+		return;
+
+	const int32 SlotIndex = static_cast<int32>(InSlot);
+	Equipment[SlotIndex] = Item;
+	if (!EquipmentDurability.IsValidIndex(SlotIndex))
+		EquipmentDurability.SetNum(Equipment.Num());
+	EquipmentDurability[SlotIndex] = Durability;
+
+	Equip(Item, InSlot);
+	EquipmentDispatcher_Server.Broadcast();
+
+	// A listener can immediately consume the item, e.g. a torch equipped underwater.
+	if (GetItemAtSlot(InSlot) != Item)
+		return;
+
+	ItemEquipedDispatcher_Server.Broadcast(InSlot, Item);
+
+	if (IInventoryModularCharacterInterface* ModularChar = Cast<IInventoryModularCharacterInterface>(GetOwner()))
 	{
-		Equipment[static_cast<int>(InSlot)] = Item;
-
-		// Ensure durability array is sized correctly
-		int32 SlotIndex = static_cast<int>(InSlot);
-		if (EquipmentDurability.Num() <= SlotIndex)
-		{
-			EquipmentDurability.SetNum(Equipment.Num());
-		}
-
-		EquipmentDurability[SlotIndex] = Durability;
-
-		Equip(Item, InSlot);
-		EquipmentDispatcher_Server.Broadcast();
-		ItemEquipedDispatcher_Server.Broadcast(InSlot, Item);
-
-		// Plugin default: immediately update overlay for this slot
-		if (IInventoryModularCharacterInterface* ModularChar = Cast<IInventoryModularCharacterInterface>(GetOwner()))
-		{
-			if (USkeletalMesh* OverlayMesh = ModularChar->GetEquipmentOverlayMesh(InSlot, Item))
-				UpdateSingleOverlayMesh(InSlot, OverlayMesh, Item->EquipmentMeshMaterialOverride);
-		}
+		if (USkeletalMesh* OverlayMesh = ModularChar->GetEquipmentOverlayMesh(InSlot, Item))
+			UpdateSingleOverlayMesh(InSlot, OverlayMesh, Item->EquipmentMeshMaterialOverride);
 	}
 }
 
