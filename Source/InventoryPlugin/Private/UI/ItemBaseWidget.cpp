@@ -9,6 +9,77 @@
 #include "Kismet/KismetInputLibrary.h"
 #include "TimerManager.h"
 #include "Items/InventoryItemEquipable.h"
+#include "Rendering/DrawElements.h"
+
+TOptional<FInventorySlotStyle> UItemBaseWidget::SlotStyle;
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void FInventorySlotStyle::DrawRim(FSlateWindowElementList& Elements, int32 Layer, const FGeometry& Geometry,
+	const FVector2D& Position, const FVector2D& Size, const FLinearColor& Color) const
+{
+	const FVector2f Start(Position + FVector2D(2.5, 2.5));
+	const FVector2f End(Position + Size - FVector2D(2.5, 2.5));
+	TArray<FVector2f> Points = {Start, {End.X, Start.Y}, End, {Start.X, End.Y}, Start};
+	FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), MoveTemp(Points),
+		ESlateDrawEffect::None, Color, true, 1.5f);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UItemBaseWidget::NativeConstruct()
+{
+	Super::NativeConstruct();
+
+	if (!SlotStyle)
+		return;
+
+	if (BackgroundBorder)
+	{
+		// Auto-sized equipment rows must keep the original brush's desired size.
+		FSlateBrush Plate = SlotStyle->Plate;
+		Plate.SetImageSize(BackgroundBorder->Background.GetImageSize());
+		BackgroundBorder->SetBrush(Plate);
+		BackgroundBorder->SetBrushColor(FLinearColor::White);
+	}
+
+	if (ItemImage)
+		ItemImage->SetRenderScale(FVector2D(.875, .875));
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+const FLinearColor* UItemBaseWidget::GetSlotHighlight() const
+{
+	if (!SlotStyle || bIsLocked || !GetIsEnabled())
+		return nullptr;
+
+	if (Item && SlotStyle->IsSelected.IsBound() && SlotStyle->IsSelected.Execute(*this))
+		return &SlotStyle->Selected;
+
+	return IsHovered() ? &SlotStyle->Hover : nullptr;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+int32 UItemBaseWidget::NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry,
+	const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId,
+	const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
+{
+	int32 Layer = Super::NativePaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId,
+		InWidgetStyle, bParentEnabled);
+	if (!bParentEnabled || !SlotStyle)
+		return Layer;
+
+	if (const FLinearColor* Highlight = GetSlotHighlight())
+	{
+		SlotStyle->DrawRim(OutDrawElements, ++Layer, AllottedGeometry, FVector2D::ZeroVector,
+			AllottedGeometry.GetLocalSize(), *Highlight * InWidgetStyle.GetColorAndOpacityTint());
+	}
+	return Layer;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 
 void UItemBaseWidget::NativePreConstruct()
 {

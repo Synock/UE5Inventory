@@ -5,6 +5,26 @@
 #include "Components/MerchantComponent.h"
 #include "TimerManager.h"
 #include "Items/InventoryItemBase.h"
+#include "UI/EquipmentSlotWidget.h"
+#include "UI/ItemWidget.h"
+
+//----------------------------------------------------------------------------------------------------------------------
+
+bool UMerchantSellWidget::IsSaleSource(const UItemBaseWidget& Widget) const
+{
+	const UInventoryItemBase* SourceItem = Widget.GetReferencedItem();
+	if (MerchantMode != EMerchantWindowMode::Buy || !SourceItem || SelectedItemId <= 0 ||
+		SourceItem->ItemID != SelectedItemId)
+		return false;
+
+	if (const auto* Equipment = Cast<UEquipmentSlotWidget>(&Widget))
+		return MerchantBuyOriginEquipmentSlot != EEquipmentSlot::Unknown &&
+			Equipment->GetSlotID() == MerchantBuyOriginEquipmentSlot;
+
+	const auto* Source = Cast<UItemWidget>(&Widget);
+	return Source && MerchantBuyOriginSlot != EBagSlot::Unknown && Source->GetBagID() == MerchantBuyOriginSlot &&
+		Source->GetTopLeftID() == MerchantBuyOriginTopLeft;
+}
 
 //----------------------------------------------------------------------------------------------------------------------
 

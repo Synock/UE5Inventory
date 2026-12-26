@@ -1,6 +1,7 @@
 #include "UI/InventoryGridWidget.h"
 
 #include "UI/InventoryGridGeometry.h"
+#include "Rendering/DrawElements.h"
 
 #include "InventoryPlugin.h"
 #include "BagStorage.h"
@@ -835,6 +836,34 @@ void UInventoryGridWidget::SetUISize_Implementation(float InputWidth, float Inpu
 // Native drag-drop overrides
 //----------------------------------------------------------------------------------------------------------------------
 
+FReply UInventoryGridWidget::NativeOnMouseMove(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+	if (UItemBaseWidget::SlotStyle && GridCanvasPanel && TileSize > 0.f)
+	{
+		const FVector2D Position = GridCanvasPanel->GetTickSpaceGeometry().AbsoluteToLocal(Event.GetScreenSpacePosition());
+		const int32 X = FMath::FloorToInt(Position.X / TileSize);
+		const int32 Y = FMath::FloorToInt(Position.Y / TileSize);
+		const int32 Cell = IsValidCoordinate(X, Y) ? Y * Width + X : INDEX_NONE;
+		if (Cell != HoveredCell)
+		{
+			HoveredCell = Cell;
+			if (TSharedPtr<SWidget> Widget = GetCachedWidget())
+				Widget->Invalidate(EInvalidateWidgetReason::Paint);
+		}
+	}
+	return Super::NativeOnMouseMove(Geometry, Event);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryGridWidget::NativeOnMouseLeave(const FPointerEvent& Event)
+{
+	Super::NativeOnMouseLeave(Event);
+	HoveredCell = INDEX_NONE;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UInventoryGridWidget::NativeOnDragEnter(const FGeometry& InGeometry, const FDragDropEvent& InDragDropEvent,
 	UDragDropOperation* InOperation)
 {
@@ -843,6 +872,7 @@ void UInventoryGridWidget::NativeOnDragEnter(const FGeometry& InGeometry, const 
 	if (InOperation && (Cast<UItemWidget>(InOperation->Payload) ||
 		Cast<UPendingDeliveryDragDropOperation>(InOperation)))
 	{
+		HoveredCell = INDEX_NONE;
 		DrawDropLocation = true;
 	}
 }
@@ -952,14 +982,32 @@ int32 UInventoryGridWidget::NativePaint(const FPaintArgs& Args, const FGeometry&
 	const FVector2D LocalTopLeft = InventoryGridGeometry::GridOriginInWidgetLocal(
 		AllottedGeometry, GridGeometry);
 
-	for (const FInventoryLine& Line : Lines)
+	if (const auto& Style = UItemBaseWidget::SlotStyle)
 	{
-		UWidgetBlueprintLibrary::DrawLine(Context,
-			LocalTopLeft + Line.Begin,
-			LocalTopLeft + Line.End,
-			GridLineColor,
-			/*bAntiAlias=*/false,
-			/*Thickness=*/1.0f);
+		// Occupied cells share one background on the item, including multi-cell items.
+		const FVector2D Size(TileSize, TileSize);
+		const FLinearColor Tint = InWidgetStyle.GetColorAndOpacityTint();
+		const int32 TileLayer = ++Context.MaxLayer;
+		for (int32 Cell = 0; Cell < Width * Height; ++Cell)
+		{
+			if (ItemGrid.IsValidIndex(Cell) && ItemGrid[Cell])
+				continue;
+
+			const FVector2D Position = LocalTopLeft + FVector2D(Cell % Width, Cell / Width) * TileSize;
+			FSlateDrawElement::MakeBox(OutDrawElements, TileLayer,
+				AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
+				&Style->Plate, bParentEnabled ? ESlateDrawEffect::None : ESlateDrawEffect::DisabledEffect, Tint);
+			if (bParentEnabled && Cell == HoveredCell && IsHovered() && !DrawDropLocation)
+				Style->DrawRim(OutDrawElements, TileLayer, AllottedGeometry, Position, Size, Style->Hover * Tint);
+		}
+	}
+	else
+	{
+		for (const FInventoryLine& Line : Lines)
+		{
+			UWidgetBlueprintLibrary::DrawLine(Context, LocalTopLeft + Line.Begin, LocalTopLeft + Line.End,
+				GridLineColor, false, 1.f);
+		}
 	}
 
 	DrawBackground(Context, LocalTopLeft);
@@ -971,7 +1019,7 @@ int32 UInventoryGridWidget::NativePaint(const FPaintArgs& Args, const FGeometry&
 
 void UInventoryGridWidget::DrawBackground(FPaintContext& Context, const FVector2D& LocalTopLeft) const
 {
-	if (!DropHighlightBrush || !DrawDropLocation || DraggedItemTopLeftID < 0)
+	if (!DrawDropLocation || !IsValidGridIndex(DraggedItemTopLeftID) || (!DropHighlightBrush && !UItemBaseWidget::SlotStyle))
 		return;
 
 	if (!UWidgetBlueprintLibrary::IsDragDropping())
@@ -981,7 +1029,7 @@ void UInventoryGridWidget::DrawBackground(FPaintContext& Context, const FVector2
 	if (!DragOp)
 		return;
 
-	const UItemWidget* ItemWidget = Cast<UItemWidget>(DragOp->Payload);
+	UItemWidget* ItemWidget = Cast<UItemWidget>(DragOp->Payload);
 	const UPendingDeliveryDragDropOperation* DeliveryOperation = Cast<UPendingDeliveryDragDropOperation>(DragOp);
 	const UInventoryItemBase* Item = ItemWidget ? ItemWidget->GetReferencedItem() :
 		(DeliveryOperation ? DeliveryOperation->Item.Get() : nullptr);
@@ -992,6 +1040,17 @@ void UInventoryGridWidget::DrawBackground(FPaintContext& Context, const FVector2
 	const float RowY = static_cast<float>(DraggedItemTopLeftID / Width) * TileSize;
 	const FVector2D DrawPosition = LocalTopLeft + FVector2D(ColX, RowY);
 	const FVector2D DrawSize(Item->Width * TileSize, Item->Height * TileSize);
+
+	if (const auto& Style = UItemBaseWidget::SlotStyle)
+	{
+		const bool bValid = ItemWidget ? CanProcessItemDrop(ItemWidget) :
+			CanAcceptDrop && IsRoomAvailable(Item, DraggedItemTopLeftID);
+		const FVector2D Remaining(Width * TileSize - ColX, Height * TileSize - RowY);
+		const FVector2D VisibleSize = DrawSize.ComponentMin(Remaining);
+		Style->DrawRim(Context.OutDrawElements, ++Context.MaxLayer, Context.AllottedGeometry, DrawPosition,
+			VisibleSize, bValid ? Style->Valid : Style->Invalid);
+		return;
+	}
 
 	const bool bCanPlace = CanAcceptDrop && IsRoomAvailable(Item, DraggedItemTopLeftID);
 	const FLinearColor& Tint = bCanPlace ? DropColorValid : DropColorInvalid;

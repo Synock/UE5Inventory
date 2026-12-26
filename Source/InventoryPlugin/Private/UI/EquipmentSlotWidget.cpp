@@ -26,7 +26,7 @@ void UEquipmentSlotWidget::NativeConstruct()
 void UEquipmentSlotWidget::NativeOnMouseEnter(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
 {
 	Super::NativeOnMouseEnter(InGeometry, InMouseEvent);
-	if (BackgroundImage)
+	if (BackgroundImage && !SlotStyle)
 		BackgroundImage->SetColorAndOpacity(HoverColor);
 }
 
@@ -35,7 +35,7 @@ void UEquipmentSlotWidget::NativeOnMouseEnter(const FGeometry& InGeometry, const
 void UEquipmentSlotWidget::NativeOnMouseLeave(const FPointerEvent& InMouseEvent)
 {
 	Super::NativeOnMouseLeave(InMouseEvent);
-	if (BackgroundImage)
+	if (BackgroundImage && !SlotStyle)
 		BackgroundImage->SetColorAndOpacity(DefaultColor);
 }
 
@@ -81,6 +81,28 @@ void UEquipmentSlotWidget::NativeOnDragCancelled(const FDragDropEvent& InDragDro
 	Super::NativeOnDragCancelled(InDragDropEvent, InOperation);
 	StopDrag();
 }
+
+bool UEquipmentSlotWidget::CanPreviewDrop(UDragDropOperation* Operation) const
+{
+	if (!Operation || Item || !EnabledSlot || IsLocked() || !GetIsEnabled())
+		return false;
+
+	if (const auto* Delivery = Cast<UPendingDeliveryDragDropOperation>(Operation))
+		return Delivery->Item && CanEquipItem(Delivery->Item);
+
+	const auto* Incoming = Cast<UItemWidget>(Operation->Payload);
+	if (!Incoming || Incoming->IsLocked() || Incoming->GetOriginalSlot() == SlotID)
+		return false;
+
+	const UInventoryItemBase* Candidate = Incoming->GetReferencedItem();
+	if (!Candidate || !CanEquipItem(Candidate))
+		return false;
+
+	const auto* Equipable = Cast<UInventoryItemEquipable>(Candidate);
+	return !Equipable || !Equipable->MultiSlotItem || !HasOccupiedRequiredSlot(Equipable);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 
 bool UEquipmentSlotWidget::NativeOnDragOver(const FGeometry& InGeometry, const FDragDropEvent& InDragDropEvent,
 	UDragDropOperation* InOperation)
@@ -192,6 +214,16 @@ void UEquipmentSlotWidget::ForEachSecondarySlot(const UInventoryItemEquipable* I
 
 //----------------------------------------------------------------------------------------------------------------------
 
+bool UEquipmentSlotWidget::HasOccupiedRequiredSlot(const UInventoryItemEquipable* Equipable) const
+{
+	IInventoryPlayerInterface* PC = GetInventoryPlayerInterface();
+	const AActor* ActorOwner = PC ? PC->GetInventoryOwningActor() : nullptr;
+	const auto* Equipment = ActorOwner ? ActorOwner->GetComponentByClass<UEquipmentComponent>() : nullptr;
+	return Equipment && !Equipment->CanEquipItemAt(Equipable, SlotID);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 bool UEquipmentSlotWidget::HandleItemDrop(UItemWidget* InputItem)
 {
 	if (!InputItem)
@@ -214,11 +246,7 @@ bool UEquipmentSlotWidget::HandleItemDrop(UItemWidget* InputItem)
 		Equipable && Equipable->MultiSlotItem)
 	{
 		IInventoryPlayerInterface* PC = GetInventoryPlayerInterface();
-		const AActor* ActorOwner = PC ? PC->GetInventoryOwningActor() : nullptr;
-		const UEquipmentComponent* EquipComp = ActorOwner
-			? ActorOwner->GetComponentByClass<UEquipmentComponent>()
-			: nullptr;
-		if (EquipComp && !EquipComp->CanEquipItemAt(Equipable, SlotID))
+		if (HasOccupiedRequiredSlot(Equipable))
 		{
 			if (PC)
 				PC->GetInventoryHUDInterface()->ShowSystemMessage(NSLOCTEXT("InventoryPlugin",

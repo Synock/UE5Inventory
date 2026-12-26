@@ -9,6 +9,21 @@
 #include "ItemBaseWidget.generated.h"
 
 class UInventoryItemBase;
+class UItemBaseWidget;
+
+// Optional presentation supplied by the owning game's UI module.
+struct INVENTORYPLUGIN_API FInventorySlotStyle
+{
+	FSlateBrush Plate;
+	FLinearColor Hover;
+	FLinearColor Selected;
+	FLinearColor Valid;
+	FLinearColor Invalid;
+	TDelegate<bool(const UItemBaseWidget&)> IsSelected;
+
+	void DrawRim(FSlateWindowElementList& Elements, int32 Layer, const FGeometry& Geometry,
+		const FVector2D& Position, const FVector2D& Size, const FLinearColor& Color) const;
+};
 
 /**
  * Base widget for displaying inventory items with drag-drop support and durability tracking.
@@ -113,6 +128,10 @@ protected:
 
 	/** Called during widget construction to set up bindings and backwards compatibility */
 	virtual void NativePreConstruct() override;
+	virtual void NativeConstruct() override;
+	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+	virtual const FLinearColor* GetSlotHighlight() const;
 
 	/** Called when right-click timer expires to show item description */
 	UFUNCTION()
@@ -202,6 +221,8 @@ public:
 	/** Query the client-side lock state */
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Item|Lock")
 	bool IsLocked() const { return bIsLocked; }
+
+	static TOptional<FInventorySlotStyle> SlotStyle;
 
 	/** Blueprint event to refresh the widget's visual state */
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, BlueprintCosmetic, Category = "Inventory|UI|Events")

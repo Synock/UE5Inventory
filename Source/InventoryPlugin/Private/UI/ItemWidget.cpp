@@ -225,7 +225,7 @@ void UItemWidget::RefreshInternal()
 void UItemWidget::NativeOnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	Super::NativeOnMouseEnter(MyGeometry, MouseEvent);
-	if (BackgroundBorder)
+	if (BackgroundBorder && !SlotStyle)
 	{
 		const FColor HexColor = FColor::FromHex(TEXT("BCBCBC33"));
 		BackgroundBorder->SetBrushColor(FLinearColor::FromSRGBColor(HexColor));
@@ -237,7 +237,7 @@ void UItemWidget::NativeOnMouseEnter(const FGeometry& MyGeometry, const FPointer
 void UItemWidget::NativeOnMouseLeave(const FPointerEvent& MouseEvent)
 {
 	Super::NativeOnMouseLeave(MouseEvent);
-	if (BackgroundBorder)
+	if (BackgroundBorder && !SlotStyle)
 	{
 		const FColor HexColor = FColor::FromHex(TEXT("00000080"));
 		BackgroundBorder->SetBrushColor(FLinearColor::FromSRGBColor(HexColor));

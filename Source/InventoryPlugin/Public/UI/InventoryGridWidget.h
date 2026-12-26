@@ -49,6 +49,10 @@ protected:
 
 	UPROPERTY(BlueprintReadWrite, Category = "Inventory|UI")
 	bool DrawDropLocation = false;
+	int32 HoveredCell = INDEX_NONE;
+
+	virtual FReply NativeOnMouseMove(const FGeometry& Geometry, const FPointerEvent& Event) override;
+	virtual void NativeOnMouseLeave(const FPointerEvent& Event) override;
 
 	UPROPERTY(BlueprintReadWrite, Category = "Inventory|UI")
 	int32 DraggedItemTopLeftID = INDEX_NONE;

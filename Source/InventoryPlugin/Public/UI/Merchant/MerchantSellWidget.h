@@ -16,6 +16,7 @@
 #include "MerchantSellWidget.generated.h"
 
 class UCoinDisplayWidget;
+class UItemBaseWidget;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMerchantTransactionSubmitted);
 
@@ -229,6 +230,7 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Merchant")
 	void ResetSellData();
+	bool IsSaleSource(const UItemBaseWidget& Widget) const;
 
 	/** Returns the optional Done button so external owners can rebind it. */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Merchant")

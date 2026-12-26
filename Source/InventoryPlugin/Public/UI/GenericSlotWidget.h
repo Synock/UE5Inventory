@@ -36,6 +36,14 @@ protected:
 	UPROPERTY(BlueprintReadWrite, Category = "Inventory|Slot")
 	bool EnabledSlot = true;
 
+	bool bDragOverSlot = false;
+
+	virtual void NativeConstruct() override;
+	virtual void NativeOnDragEnter(const FGeometry& Geometry, const FDragDropEvent& Event, UDragDropOperation* Operation) override;
+	virtual void NativeOnDragLeave(const FDragDropEvent& Event, UDragDropOperation* Operation) override;
+	virtual const FLinearColor* GetSlotHighlight() const override;
+	virtual bool CanPreviewDrop(UDragDropOperation* Operation) const;
+
 	//------------------------------------------------------------------------------------------------------------------
 	// Protected Functions
 	//------------------------------------------------------------------------------------------------------------------

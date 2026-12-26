@@ -97,6 +97,8 @@ protected:
 	// Overrides
 	// -------------------------------------------------------------------------
 
+	bool HasOccupiedRequiredSlot(const UInventoryItemEquipable* Equipable) const;
+	virtual bool CanPreviewDrop(UDragDropOperation* Operation) const override;
 	virtual bool HandleItemDrop(class UItemWidget* InputItem) override;
 	virtual void InnerRefresh() override;
 	virtual void HideItem() override;
