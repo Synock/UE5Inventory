@@ -277,7 +277,9 @@ void UInventoryGridWidget::NativePreConstruct()
 	// Build grid preview in the UMG Designer so the canvas reflects
 	// the configured Width / Height / TileSize before any runtime data arrives.
 	// InitData() will overwrite these with actual bag dimensions at runtime.
-	ItemGrid.Init(nullptr, Width * Height);
+	// Reparenting a live grid rebuilds Slate while its item widgets are still populated.
+	if (IsDesignTime() || ItemGrid.Num() != Width * Height)
+		ItemGrid.Init(nullptr, Width * Height);
 	Lines.Empty();
 	CreateLineSegments();
 	SetUISize(Width * TileSize, Height * TileSize);
@@ -392,7 +394,8 @@ void UInventoryGridWidget::InitData(AActor* Owner, EBagSlot InputBagSlot, int32 
 	}
 	else if (BagID == EBagSlot::BankPool)
 	{
-		ResizeBagArea(InputWidth > 0 ? InputWidth : 8, InputHeight > 0 ? InputHeight : 16);
+		ResizeBagArea(InputWidth > 0 ? InputWidth : UBankComponent::Width,
+			InputHeight > 0 ? InputHeight : UBankComponent::Height);
 		PC->GetBankComponent()->BankPoolDispatcher.AddUniqueDynamic(this, &UInventoryGridWidget::Refresh);
 		PC->GetBankComponent()->BankPoolDispatcher.AddUniqueDynamic(this, &UInventoryGridWidget::ResetTransaction);
 	}
@@ -583,6 +586,13 @@ void UInventoryGridWidget::RegisterExistingItem(UItemWidget* ItemData)
 
 void UInventoryGridWidget::DeInitData()
 {
+	if (BagID == EBagSlot::BankPool)
+	{
+		IInventoryPlayerInterface* Player = GetInventoryPlayerInterface();
+		if (UBankComponent* Bank = Player ? Player->GetBankComponent() : nullptr)
+			Bank->BankPoolDispatcher.RemoveAll(this);
+	}
+
 	if (BagID == EBagSlot::LootPool)
 	{
 		if (ILootableInterface* LootableActor = Cast<ILootableInterface>(ActorOwner))

@@ -116,7 +116,8 @@ void UCurrencySelectionWidget::OnOkButtonClicked()
 	int32 SelectedValue = 0;
 	if (CurrencySpinbox)
 	{
-		SelectedValue = FMath::RoundToInt(CurrencySpinbox->GetValue());
+		const float Value = CurrencySpinbox->GetValue();
+		SelectedValue = Value >= static_cast<float>(MaximumCoinCapacity) ? MaximumCoinCapacity : FMath::RoundToInt(Value);
 	}
 
 	// Execute the transfer
@@ -173,15 +174,18 @@ void UCurrencySelectionWidget::InitWidget(UCoinComponent* OriginCoinComponent, U
 
 void UCurrencySelectionWidget::DoTheCoinTransfer(int32 SelectedCoinValue)
 {
-	if (SelectedCoinValue == 0)
+	if (SelectedCoinValue <= 0 || SelectedCoinValue > MaximumCoinCapacity)
 	{
 		return;
 	}
 
 	if (IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
 	{
-		FCoinValue RemovedValue = UInventoryUtilities::ConvertCoins(CurrencyType, SelectedCoinValue, CurrencyType);
-		FCoinValue AddedValue = UInventoryUtilities::ConvertCoins(CurrencyType, SelectedCoinValue, DesiredCurrencyType);
+		const FCoinValue RemovedValue = UInventoryUtilities::ConvertCoins(CurrencyType, SelectedCoinValue, CurrencyType);
+		const FCoinValue AddedValue = UInventoryUtilities::ConvertCoins(CurrencyType, SelectedCoinValue, DesiredCurrencyType);
+		if (AddedValue.IsEmpty())
+			return;
+
 		Player->TransferCoinTo(Origin, Destination, RemovedValue, AddedValue);
 	}
 }

@@ -49,6 +49,10 @@ protected:
 
 	/** Timer handle for reorganise button cooldown */
 	FTimerHandle ReorganiseTimerHandle;
+	double ReorganiseReadyAt = 0.0;
+	FText ReorganiseCaption;
+
+	void UpdateReorganiseButton();
 
 	//------------------------------------------------------------------------------------------------------------------
 	// Lifecycle
@@ -76,17 +80,6 @@ protected:
 	 */
 	UFUNCTION()
 	void OnReorganiseButtonClicked();
-
-	/**
-	 * @brief Re-enable the reorganise button after cooldown
-	 */
-	UFUNCTION()
-	void EnableReorganiseButton();
-
-
-	//------------------------------------------------------------------------------------------------------------------
-	// Button Handlers (continued)
-	//------------------------------------------------------------------------------------------------------------------
 
 	/** Called when DoneButton is clicked; broadcasts OnDoneClicked. */
 	UFUNCTION()
@@ -118,4 +111,7 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Bank")
 	UDynamicPurseWidget* GetDynamicPurse() const { return DynamicPurse; }
+
+	UButton* GetReorganiseButton() const { return ReorganiseButton; }
+	UButton* GetDoneButton() const { return DoneButton; }
 };

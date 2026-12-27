@@ -75,7 +75,14 @@ protected:
 	 */
 	virtual void NativePreConstruct() override;
 
+	virtual void NativeOnMouseEnter(const FGeometry& Geometry, const FPointerEvent& Event) override;
+	virtual void NativeOnMouseLeave(const FPointerEvent& Event) override;
+	bool bShowBalance = false;
+	FLinearColor BalanceColor;
+
 public:
+	void ShowBalance(const FSlateFontInfo& Font, FLinearColor Color);
+
 	/**
 	 * @brief Update the displayed coin value
 	 * @param NewCoinAmount The new amount to display

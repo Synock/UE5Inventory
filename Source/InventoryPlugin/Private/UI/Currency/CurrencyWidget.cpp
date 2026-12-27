@@ -54,11 +54,71 @@ void UCurrencyWidget::UpdateCurrencyIcon()
 
 //----------------------------------------------------------------------------------------------------------------------
 
+void UCurrencyWidget::ShowBalance(const FSlateFontInfo& Font, FLinearColor Color)
+{
+	if (!CurrencyText)
+		return;
+
+	bShowBalance = true;
+	BalanceColor = Color;
+	CurrencyText->SetFont(Font);
+	CurrencyText->SetColorAndOpacity(Color);
+	Refresh();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UCurrencyWidget::NativeOnMouseEnter(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+	Super::NativeOnMouseEnter(Geometry, Event);
+	if (bShowBalance && CurrencyText)
+		CurrencyText->SetColorAndOpacity(FLinearColor::White);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UCurrencyWidget::NativeOnMouseLeave(const FPointerEvent& Event)
+{
+	Super::NativeOnMouseLeave(Event);
+	if (bShowBalance && CurrencyText)
+		CurrencyText->SetColorAndOpacity(BalanceColor);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UCurrencyWidget::Refresh()
 {
 	if (CurrencyText)
 	{
-		CurrencyText->SetText(FText::AsNumber(CoinAmount));
+		const FText ExactAmount = FText::AsNumber(CoinAmount);
+		if (bShowBalance && CoinAmount >= 100000)
+		{
+			// Keep the full amount in the tooltip when it no longer fits beside the coin.
+			int32 Unit = 1000;
+			const TCHAR* Suffix = TEXT("K");
+			if (CoinAmount >= 1000000000)
+			{
+				Unit = 1000000000;
+				Suffix = TEXT("B");
+			}
+			else if (CoinAmount >= 1000000)
+			{
+				Unit = 1000000;
+				Suffix = TEXT("M");
+			}
+
+			const int32 Tenths = CoinAmount % Unit / (Unit / 10);
+			CurrencyText->SetText(FText::FromString(FString::Printf(TEXT("%d.%d%s"), CoinAmount / Unit, Tenths, Suffix)));
+		}
+		else
+		{
+			CurrencyText->SetText(ExactAmount);
+		}
+		if (bShowBalance)
+		{
+			const FText Name = StaticEnum<ECurrencyType>()->GetDisplayNameTextByValue(static_cast<int64>(CurrencyType));
+			SetToolTipText(FText::Format(NSLOCTEXT("Inventory", "CoinBalance", "{0} {1}"), ExactAmount, Name));
+		}
 	}
 }
 

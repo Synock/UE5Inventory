@@ -375,6 +375,13 @@ bool UInventoryComponent::CanPlaceItemAt(EBagSlot BagSlot, const UInventoryItemB
 	const UBagStorage* Bag = GetRelatedBagConst(BagSlot);
 	if (!Bag || !Bag->IsValidBag() || !Item || TopLeft < 0 || Item->ItemSize > Bag->GetMaxStoreSize())
 		return false;
+	if (Bag->GetIsQuiver())
+	{
+		const auto* Ammo = Cast<IInventoryItemAmmoInterface>(Item);
+		if (!Ammo || Ammo->GetAmmoType() != Bag->GetAmmoTypeLimitation())
+			return false;
+	}
+
 	GridBagSolver Solver = Bag->GetSolver();
 	ApplyReservations(BagSlot, Solver);
 	return Solver.IsRoomAvailable(Item, TopLeft);

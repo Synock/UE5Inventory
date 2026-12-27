@@ -2,6 +2,9 @@
 #include "Components/BankComponent.h"
 
 #include "BagStorage.h"
+#include "Components/InventoryNetComponent.h"
+#include "Interfaces/InventoryPlayerInterface.h"
+#include "InventoryPlugin.h"
 #include "InventoryUtilities.h"
 #include "Items/InventoryItemBase.h"
 #include "Net/UnrealNetwork.h"
@@ -24,7 +27,7 @@ int32 UBankComponent::GetItemAtIndex(int32 ID) const
 {
 	for (auto& Item : Items)
 	{
-		if (Item.TopLeftID == ID)
+		if (Item.TopLeftID == ID && !Item.bIsLocked)
 			return Item.ItemID;
 	}
 	return -1;
@@ -32,70 +35,135 @@ int32 UBankComponent::GetItemAtIndex(int32 ID) const
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UBankComponent::Reorganize_Implementation()
+bool UBankComponent::CanPlaceItemAt(const UInventoryItemBase* Item, int32 TopLeft, int32 MovingFrom) const
 {
-	struct ItemSorter
-	{
-		int32 ItemId;
-		uint8 ItemSize;
-	};
-
-	TArray<ItemSorter> ItemArray;
-	ItemArray.Reserve(Items.Num());
-
-	for (FMinimalItemStorage& Item : Items)
-	{
-		ItemArray.Add({
-			Item.ItemID, static_cast<uint8>(UInventoryUtilities::GetItemFromID(Item.ItemID, GetWorld())->ItemSize)
-		});
-	}
-
-	ItemArray.Sort([](const ItemSorter& Item1, const ItemSorter& Item2)
-	{
-		return Item1.ItemSize > Item2.ItemSize;
-	});
-
-	Items.Empty();
+	if (!Item || !Item->Width || !Item->Height || TopLeft < 0 || TopLeft >= Width * Height)
+		return false;
 
 	GridBagSolver Solver(Width, Height);
-	for (auto& Item : ItemArray)
+	for (const FMinimalItemStorage& Entry : Items)
 	{
-		const auto ActualItem = UInventoryUtilities::GetItemFromID(Item.ItemId, GetWorld());
-		const int32 TopLeft = Solver.GetFirstValidTopLeft(ActualItem);
+		if (MovingFrom != INDEX_NONE && Entry.TopLeftID == MovingFrom && !Entry.bIsLocked)
+			continue;
 
-		if (TopLeft >= 0)
+		const UInventoryItemBase* Stored = UInventoryUtilities::GetItemFromID(Entry.ItemID, GetWorld());
+		if (!Stored || !Stored->Width || !Stored->Height || Entry.TopLeftID < 0 ||
+			Entry.TopLeftID >= Width * Height || !Solver.IsRoomAvailable(Stored, Entry.TopLeftID))
+			return false;
+
+		Solver.RecordData(Stored, Entry.TopLeftID);
+	}
+	return Solver.IsRoomAvailable(Item, TopLeft);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UBankComponent::MoveItem(int32 From, int32 To)
+{
+	if (GetOwnerRole() != ROLE_Authority)
+		return;
+
+	for (FMinimalItemStorage& Entry : Items)
+	{
+		if (Entry.TopLeftID != From || Entry.bIsLocked)
+			continue;
+
+		const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(Entry.ItemID, GetWorld());
+		if (!CanPlaceItemAt(Item, To, From))
+			return;
+
+		// Save one complete layout instead of separate remove and add requests.
+		Entry.TopLeftID = To;
+		BankReorganizeDispatcher.Broadcast();
+		BankPoolDispatcher.Broadcast();
+		return;
+	}
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UBankComponent::Reorganize_Implementation()
+{
+	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwner());
+	const UInventoryNetComponent* Net = Player ? Player->GetInventoryNetComponent() : nullptr;
+	if (!Net || !Net->CanUseBank() || Player->GetTransactionBoolean() || Items.IsEmpty() ||
+		GetWorld()->GetTimeSeconds() < NextReorganization)
+		return;
+
+	struct FBankEntry
+	{
+		FMinimalItemStorage Storage;
+		const UInventoryItemBase* Item;
+	};
+
+	TArray<FBankEntry> Entries;
+	Entries.Reserve(Items.Num());
+	for (const FMinimalItemStorage& Entry : Items)
+	{
+		if (Entry.bIsLocked)
+			return;
+
+		const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(Entry.ItemID, GetWorld());
+		if (!Item || !Item->Width || !Item->Height)
 		{
-			Items.Add({Item.ItemId, TopLeft});
-			Solver.RecordData(ActualItem, TopLeft);
+			UE_LOG(LogInventoryPlugin, Warning, TEXT("Cannot reorganize bank with invalid item %d"), Entry.ItemID);
+			return;
 		}
+		Entries.Add({Entry, Item});
 	}
 
+	Entries.StableSort([](const FBankEntry& A, const FBankEntry& B)
+	{
+		return A.Item->ItemSize > B.Item->ItemSize;
+	});
+
+	// First-fit can fail even when the original layout was valid.
+	GridBagSolver Solver(Width, Height);
+	TArray<FMinimalItemStorage> Replacement;
+	Replacement.Reserve(Entries.Num());
+	for (FBankEntry& Entry : Entries)
+	{
+		const int32 TopLeft = Solver.GetFirstValidTopLeft(Entry.Item);
+		if (TopLeft == INDEX_NONE)
+			return;
+
+		Entry.Storage.TopLeftID = TopLeft;
+		Solver.RecordData(Entry.Item, TopLeft);
+		Replacement.Add(Entry.Storage);
+	}
+
+	Items = MoveTemp(Replacement);
+	NextReorganization = GetWorld()->GetTimeSeconds() + ReorganizeDelay;
 	BankReorganizeDispatcher.Broadcast();
+	BankPoolDispatcher.Broadcast();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UBankComponent::RemoveItem_Implementation(int32 TopLeftIndex)
+void UBankComponent::RemoveItem(int32 TopLeftIndex)
 {
-	int32 ID = 0;
-	for (const auto& Item : Items)
+	if (GetOwnerRole() != ROLE_Authority)
+		return;
+
+	for (int32 Index = 0; Index < Items.Num(); ++Index)
 	{
-		if (Item.TopLeftID == TopLeftIndex)
-		{
-			Items.RemoveAt(ID);
-			break;
-		}
+		if (Items[Index].TopLeftID != TopLeftIndex || Items[Index].bIsLocked)
+			continue;
 
-		++ID;
+		Items.RemoveAt(Index);
+		BankItemRemoveDispatcher.Broadcast(TopLeftIndex);
+		BankPoolDispatcher.Broadcast();
+		return;
 	}
-
-	BankItemRemoveDispatcher.Broadcast(TopLeftIndex);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UBankComponent::AddItem_Implementation(int32 ItemID, int32 TopLeftIndex, float Durability)
+void UBankComponent::AddItem(int32 ItemID, int32 TopLeftIndex, float Durability)
 {
+	if (GetOwnerRole() != ROLE_Authority)
+		return;
+
 	FMinimalItemStorage NewItem;
 	NewItem.ItemID = ItemID;
 	NewItem.TopLeftID = TopLeftIndex;
@@ -103,6 +171,7 @@ void UBankComponent::AddItem_Implementation(int32 ItemID, int32 TopLeftIndex, fl
 
 	Items.Add(NewItem);
 	BankItemAddDispatcher.Broadcast(ItemID, TopLeftIndex, Durability);
+	BankPoolDispatcher.Broadcast();
 }
 
 //----------------------------------------------------------------------------------------------------------------------

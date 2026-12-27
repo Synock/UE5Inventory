@@ -61,9 +61,7 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory|BankPool")
 	EBagSlot LocalBagSlot = EBagSlot::BankPool;
 
-	uint32 Width = 8;
-
-	uint32 Height = 16;
+	double NextReorganization = 0.0;
 
 
 public:
@@ -71,6 +69,13 @@ public:
 	 *
 	 */
 	UBankComponent();
+
+	static constexpr int32 Width = 8;
+	static constexpr int32 Height = 16;
+	static constexpr float ReorganizeDelay = 5.f;
+	FSimpleMulticastDelegate OnTransferStateChanged;
+	void MoveItem(int32 From, int32 To);
+	bool CanPlaceItemAt(const class UInventoryItemBase* Item, int32 TopLeft, int32 MovingFrom = INDEX_NONE) const;
 
 	/**
 	 * @class BankPoolDispatcher
@@ -139,40 +144,13 @@ public:
 	UFUNCTION()
 	void OnRep_BankPool();
 
-	/**
-	 * AddItem function adds an item to the bank pool.
-	 *
-	 * @param ItemID The ID of the item to be added.
-	 * @param TopLeftIndex The top left index of the item in the bank pool.
-	 * @param Durability The current durability of the item.
-	 */
-	UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Inventory|BankPool")
+	// Loading and validated server transactions are the only writers.
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Inventory|BankPool")
 	void AddItem(int32 ItemID, int32 TopLeftIndex, float Durability = 100.0f);
 
-	/**
-	 * @brief Removes an item at the specified index.
-	 *
-	 * Note: This function is intended to be executed on the server only.
-	 *
-	 * @param TopLeftIndex The index of the item to remove.
-	 *
-	 * @return None.
-	 */
-	UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Inventory|BankPool")
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Inventory|BankPool")
 	void RemoveItem(int32 TopLeftIndex);
 
-	/**
-	 * Reorganizes the bank pool inventory.
-	 *
-	 * This method is used to reorganize the bank pool inventory. It is marked as a server-side function, reliable, and blueprint callable.
-	 * This method belongs to the "Inventory|BankPool" category.
-	 *
-	 * @param None
-	 *
-	 * @return None
-	 *
-	 * @see None
-	 */
 	UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Inventory|BankPool")
 	void Reorganize();
 

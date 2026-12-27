@@ -1,5 +1,6 @@
 
 #include "UI/BankWidget.h"
+#include "Components/TextBlock.h"
 #include "InventoryPlugin.h"
 
 #include "Components/BankComponent.h"
@@ -69,7 +70,13 @@ void UBankWidget::NativeConstruct()
 	// Bind button click events (optional buttons)
 	if (ReorganiseButton)
 	{
-		ReorganiseButton->OnClicked.AddDynamic(this, &UBankWidget::OnReorganiseButtonClicked);
+		ReorganiseButton->OnClicked.AddUniqueDynamic(this, &UBankWidget::OnReorganiseButtonClicked);
+		if (UTextBlock* Label = Cast<UTextBlock>(ReorganiseButton->GetContent()))
+			ReorganiseCaption = Label->GetText();
+
+		if (UBankComponent* Bank = PlayerInterface->GetBankComponent())
+			Bank->OnTransferStateChanged.AddUObject(this, &UBankWidget::UpdateReorganiseButton);
+		UpdateReorganiseButton();
 	}
 
 	if (DoneButton)
@@ -82,6 +89,18 @@ void UBankWidget::NativeConstruct()
 
 void UBankWidget::NativeDestruct()
 {
+	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+	if (UBankComponent* Bank = Player ? Player->GetBankComponent() : nullptr)
+		Bank->OnTransferStateChanged.RemoveAll(this);
+
+	if (DynamicPurse)
+		DynamicPurse->InitWidget(nullptr);
+	if (ReorganiseButton)
+	{
+		if (UTextBlock* Label = Cast<UTextBlock>(ReorganiseButton->GetContent()))
+			Label->SetText(ReorganiseCaption);
+	}
+
 	// Clear any active timer
 	if (ReorganiseTimerHandle.IsValid())
 	{
@@ -119,61 +138,47 @@ void UBankWidget::OnDoneButtonClicked()
 
 void UBankWidget::ReorganizeContent()
 {
-	if (const IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
-	{
-		if (UBankComponent* BankComp = Player->GetBankComponent())
-		{
-			BankComp->Reorganize();
-		}
-		else
-		{
-			UE_LOG(LogInventoryPlugin, Warning, TEXT("BankWidget::ReorganizeContent - Failed to get BankComponent"));
-		}
-	}
-	else
-	{
-		UE_LOG(LogInventoryPlugin, Warning, TEXT("BankWidget::ReorganizeContent - Failed to get InventoryPlayerInterface"));
-	}
+	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+	UBankComponent* Bank = Player ? Player->GetBankComponent() : nullptr;
+	if (!Bank || Player->GetTransactionBoolean() || GetWorld()->GetTimeSeconds() < ReorganiseReadyAt)
+		return;
+
+	ReorganiseReadyAt = GetWorld()->GetTimeSeconds() + FMath::Max(ReorganiseDelay, UBankComponent::ReorganizeDelay);
+	Bank->Reorganize();
+	UpdateReorganiseButton();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void UBankWidget::OnReorganiseButtonClicked()
 {
-	// Disable the button immediately to prevent spam clicking
-	if (ReorganiseButton)
-	{
-		ReorganiseButton->SetIsEnabled(false);
-	}
-
-	// Perform the reorganization
 	ReorganizeContent();
-
-	// Start timer to re-enable button after delay
-	if (ReorganiseDelay > 0.f)
-	{
-		GetWorld()->GetTimerManager().SetTimer(
-			ReorganiseTimerHandle,
-			this,
-			&UBankWidget::EnableReorganiseButton,
-			ReorganiseDelay,
-			false
-		);
-	}
-	else
-	{
-		// If delay is 0 or negative, re-enable immediately
-		EnableReorganiseButton();
-	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UBankWidget::EnableReorganiseButton()
+void UBankWidget::UpdateReorganiseButton()
 {
-	if (ReorganiseButton)
+	if (!ReorganiseButton || !GetWorld())
+		return;
+
+	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+	const double Remaining = ReorganiseReadyAt - GetWorld()->GetTimeSeconds();
+	ReorganiseButton->SetIsEnabled(Player && !Player->GetTransactionBoolean() && Remaining <= 0.0);
+
+	if (UTextBlock* Label = Cast<UTextBlock>(ReorganiseButton->GetContent()))
 	{
-		ReorganiseButton->SetIsEnabled(true);
+		const FText Caption = Remaining > 0.0
+			? FText::Format(NSLOCTEXT("Inventory", "ReorganizeCountdown", "{0} ({1})"), ReorganiseCaption,
+				FMath::CeilToInt(Remaining))
+			: ReorganiseCaption;
+		Label->SetText(Caption);
+	}
+
+	if (Remaining > 0.0)
+	{
+		GetWorld()->GetTimerManager().SetTimer(ReorganiseTimerHandle, this, &UBankWidget::UpdateReorganiseButton,
+			FMath::Min(1.f, static_cast<float>(Remaining)), false);
 	}
 }
 

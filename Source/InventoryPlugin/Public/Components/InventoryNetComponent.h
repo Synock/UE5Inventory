@@ -47,6 +47,7 @@ public:
 
 	/** Cached reference to the owner's IInventoryPlayerInterface. Set in BeginPlay. */
 	IInventoryPlayerInterface* GetPlayerInterface() const { return PlayerInterface; }
+	virtual bool CanUseBank() const { return true; }
 
 	/** Read-only removal check for both local UI and authoritative handlers. */
 	bool CanRemoveEquippedItem(EEquipmentSlot Slot, int32 ExpectedItemId = INDEX_NONE) const;
@@ -188,6 +189,9 @@ public:
 	/** Clears a client-side transaction after the server softly rejects stale loot state. */
 	UFUNCTION(Client, Reliable, Category = "Inventory|Loot")
 	void Client_LootRequestRejected();
+
+	UFUNCTION(Client, Reliable)
+	void Client_BankRequestRejected();
 
 	/** Clears a pending client transaction when equipment removal is refused. */
 	UFUNCTION(Client, Reliable, Category = "Inventory|Equipment")

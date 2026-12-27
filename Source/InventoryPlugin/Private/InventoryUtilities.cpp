@@ -154,58 +154,39 @@ FCoinValue UInventoryUtilities::ReduceCoinAmount(const FCoinValue& CoinValue)
 FCoinValue UInventoryUtilities::ConvertCoins(ECurrencyType InputCurrency, int32 InputValue,
                                              ECurrencyType OutputCurrency)
 {
-	float InputRawValue;
-	float OutputRawValue;
+	if (InputValue <= 0)
+		return {};
 
-	switch (InputCurrency)
-	{
-	default:
-	case ECurrencyType::Copper: InputRawValue = 1.f;
-		break;
-	case ECurrencyType::Silver: InputRawValue = 10.f;
-		break;
-	case ECurrencyType::Gold: InputRawValue = 100.f;
-		break;
-	case ECurrencyType::Platinum: InputRawValue = 1000.f;
-		break;
-	}
+	constexpr int64 CopperPerPiece[] = {1, 10, 100, 1000};
+	const int32 Input = static_cast<int32>(InputCurrency);
+	const int32 Output = static_cast<int32>(OutputCurrency);
+	if (Input >= UE_ARRAY_COUNT(CopperPerPiece) || Output >= UE_ARRAY_COUNT(CopperPerPiece))
+		return {};
 
-	const float BaseValue = InputValue * InputRawValue;
+	// Exchange only whole coins and keep any remainder in smaller denominations.
+	const int64 Total = InputValue * CopperPerPiece[Input];
+	const int64 Count = Total / CopperPerPiece[Output];
+	if (Count > MAX_int32)
+		return {};
 
+	const int32 Remainder = static_cast<int32>(Total % CopperPerPiece[Output]);
+	FCoinValue Result(Remainder % 10, Remainder / 10 % 10, Remainder / 100, 0);
 	switch (OutputCurrency)
 	{
-	default:
-	case ECurrencyType::Copper: OutputRawValue = 1.f;
+	case ECurrencyType::Copper:
+		Result.CopperPieces = static_cast<int32>(Count);
 		break;
-	case ECurrencyType::Silver: OutputRawValue = 10.f;
+	case ECurrencyType::Silver:
+		Result.SilverPieces = static_cast<int32>(Count);
 		break;
-	case ECurrencyType::Gold: OutputRawValue = 100.f;
+	case ECurrencyType::Gold:
+		Result.GoldPieces = static_cast<int32>(Count);
 		break;
-	case ECurrencyType::Platinum: OutputRawValue = 1000.f;
-		break;
-	}
-
-	const float ConversionRate = InputRawValue / OutputRawValue;
-	const float NewValue = InputValue * ConversionRate;
-
-	FCoinValue OutputValue;
-
-	switch (OutputCurrency)
-	{
-	default:
-	case ECurrencyType::Copper: OutputValue.CopperPieces = FMath::Floor(NewValue + 0.5);
-		break;
-	case ECurrencyType::Silver: OutputValue.SilverPieces = FMath::Floor(NewValue + 0.5);
-		break;
-	case ECurrencyType::Gold: OutputValue.GoldPieces = FMath::Floor(NewValue + 0.5);
-		break;
-	case ECurrencyType::Platinum: OutputValue.PlatinumPieces = FMath::Floor(NewValue + 0.5);
+	case ECurrencyType::Platinum:
+		Result.PlatinumPieces = static_cast<int32>(Count);
 		break;
 	}
-
-	const float Rest = BaseValue - OutputValue.ToFloat();
-	OutputValue += Rest;
-	return OutputValue;
+	return Result;
 }
 
 //----------------------------------------------------------------------------------------------------------------------

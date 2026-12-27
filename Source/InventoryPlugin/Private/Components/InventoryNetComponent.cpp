@@ -5,6 +5,7 @@
 
 #include "InventoryUtilities.h"
 #include "InventoryPlugin.h"
+#include "Components/BankComponent.h"
 #include "Components/CoinComponent.h"
 #include "InventoryPlugin.h"
 #include "Components/EquipmentComponent.h"
@@ -99,6 +100,18 @@ void UInventoryNetComponent::OnRep_MerchantActor()
 void UInventoryNetComponent::OnRep_RepairerActor()
 {
 }
+
+void UInventoryNetComponent::Client_BankRequestRejected_Implementation()
+{
+	if (!PlayerInterface)
+		return;
+
+	PlayerInterface->ResetTransaction();
+	if (UBankComponent* Bank = PlayerInterface->GetBankComponent())
+		Bank->BankPoolDispatcher.Broadcast();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 
 void UInventoryNetComponent::Client_LootRequestRejected_Implementation()
 {
@@ -250,12 +263,23 @@ void UInventoryNetComponent::RejectLootRequest()
 void UInventoryNetComponent::Server_PlayerMoveItem_Implementation(int32 InTopLeft, EBagSlot InSlot, int32 InItemId,
                                                                    int32 OutTopLeft, EBagSlot OutSlot)
 {
+	if ((InSlot == EBagSlot::BankPool || OutSlot == EBagSlot::BankPool) &&
+		!ValidatePlayerMoveItem(InTopLeft, InSlot, InItemId, OutTopLeft, OutSlot))
+	{
+		Client_BankRequestRejected();
+		return;
+	}
+
 	HandlePlayerMoveItem(InTopLeft, InSlot, InItemId, OutTopLeft, OutSlot);
 }
 
 bool UInventoryNetComponent::Server_PlayerMoveItem_Validate(int32 InTopLeft, EBagSlot InSlot, int32 InItemId,
                                                              int32 OutTopLeft, EBagSlot OutSlot)
 {
+	// Storage can change during a drag. Refuse stale bank requests without disconnecting the player.
+	if (InSlot == EBagSlot::BankPool || OutSlot == EBagSlot::BankPool)
+		return InTopLeft >= 0 && OutTopLeft >= 0 && InItemId > 0;
+
 	return ValidatePlayerMoveItem(InTopLeft, InSlot, InItemId, OutTopLeft, OutSlot);
 }
 
@@ -338,7 +362,8 @@ void UInventoryNetComponent::Server_TransferCoinTo_Implementation(UCoinComponent
                                                                    const FCoinValue& RemovedCoinValue,
                                                                    const FCoinValue& AddedCoinValue)
 {
-	HandleTransferCoinTo(GivingComponent, ReceivingComponent, RemovedCoinValue, AddedCoinValue);
+	if (ValidateTransferCoinTo(GivingComponent, ReceivingComponent, RemovedCoinValue, AddedCoinValue))
+		HandleTransferCoinTo(GivingComponent, ReceivingComponent, RemovedCoinValue, AddedCoinValue);
 }
 
 bool UInventoryNetComponent::Server_TransferCoinTo_Validate(UCoinComponent* GivingComponent,
@@ -346,7 +371,9 @@ bool UInventoryNetComponent::Server_TransferCoinTo_Validate(UCoinComponent* Givi
                                                              const FCoinValue& RemovedCoinValue,
                                                              const FCoinValue& AddedCoinValue)
 {
-	return ValidateTransferCoinTo(GivingComponent, ReceivingComponent, RemovedCoinValue, AddedCoinValue);
+	// Ownership and balances are checked again at execution, including on a listen server.
+	return RemovedCoinValue.IsNonNegative() && AddedCoinValue.IsNonNegative() &&
+		RemovedCoinValue.HasSameValue(AddedCoinValue);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -581,6 +608,11 @@ bool UInventoryNetComponent::Server_MoveEquipmentToStagingArea_Validate(int32 In
 void UInventoryNetComponent::Server_MoveInventoryItemToStagingArea_Implementation(int32 InItemId, int32 OutTopLeft,
                                                                                     EBagSlot OutSlot)
 {
+	if (OutSlot == EBagSlot::BankPool)
+	{
+		Client_BankRequestRejected();
+		return;
+	}
 	HandleMoveInventoryItemToStagingArea(InItemId, OutTopLeft, OutSlot);
 }
 
@@ -595,6 +627,11 @@ bool UInventoryNetComponent::Server_MoveInventoryItemToStagingArea_Validate(int3
 void UInventoryNetComponent::Server_PlayerAddKeyFromInventory_Implementation(int32 InTopLeft, EBagSlot InSlot,
                                                                               int32 InItemId)
 {
+	if (InSlot == EBagSlot::BankPool && (!CanUseBank() || !ValidatePlayerAddKeyFromInventory(InTopLeft, InSlot, InItemId)))
+	{
+		Client_BankRequestRejected();
+		return;
+	}
 	HandlePlayerAddKeyFromInventory(InTopLeft, InSlot, InItemId);
 }
 
@@ -630,7 +667,8 @@ void UInventoryNetComponent::Server_PlayerRequestTradeWithItem_Implementation(AC
                                                                                int32 ItemID, EBagSlot BagSlot,
                                                                                int32 TopLeft)
 {
-	HandlePlayerRequestTradeWithItem(OtherPlayerCharacter, ItemID, BagSlot, TopLeft);
+	if (BagSlot != EBagSlot::BankPool)
+		HandlePlayerRequestTradeWithItem(OtherPlayerCharacter, ItemID, BagSlot, TopLeft);
 }
 
 bool UInventoryNetComponent::Server_PlayerRequestTradeWithItem_Validate(ACharacter* OtherPlayerCharacter, int32 ItemID,
@@ -656,7 +694,8 @@ void UInventoryNetComponent::Server_PlayerDeclineTradeRequest_Implementation(ACh
 
 void UInventoryNetComponent::Server_PlayerAddItemToTrade_Implementation(int32 ItemID, EBagSlot BagSlot, int32 TopLeft)
 {
-	HandlePlayerAddItemToTrade(ItemID, BagSlot, TopLeft);
+	if (BagSlot != EBagSlot::BankPool)
+		HandlePlayerAddItemToTrade(ItemID, BagSlot, TopLeft);
 }
 
 bool UInventoryNetComponent::Server_PlayerAddItemToTrade_Validate(int32 ItemID, EBagSlot BagSlot, int32 TopLeft)
@@ -698,6 +737,13 @@ void UInventoryNetComponent::HandlePlayerMoveItem(int32 InTopLeft, EBagSlot InSl
 {
 	if (!PlayerInterface)
 		return;
+
+	if (InSlot == EBagSlot::BankPool && OutSlot == EBagSlot::BankPool)
+	{
+		PlayerInterface->GetBankComponent()->MoveItem(OutTopLeft, InTopLeft);
+		PlayerInterface->ResetTransaction();
+		return;
+	}
 
 	const float ItemDurability = PlayerInterface->PlayerRemoveItem(OutTopLeft, OutSlot);
 	PlayerInterface->PlayerAddItemWithDurability(InTopLeft, InSlot, InItemId, ItemDurability);
@@ -1625,6 +1671,29 @@ bool UInventoryNetComponent::ValidatePlayerMoveItem(int32 InTopLeft, EBagSlot In
 	if (!PlayerInterface)
 		return false;
 
+	if (InSlot == EBagSlot::BankPool || OutSlot == EBagSlot::BankPool)
+	{
+		const UBankComponent* Bank = PlayerInterface->GetBankComponent();
+		const UInventoryComponent* Inventory = PlayerInterface->GetInventoryComponentConst();
+		if (!Bank || !Inventory || !CanUseBank() || InItemId <= 0 || InTopLeft < 0 || OutTopLeft < 0)
+			return false;
+
+		if (OutSlot != EBagSlot::BankPool && (OutSlot <= EBagSlot::Unknown || OutSlot >= EBagSlot::LastValidBag))
+			return false;
+		if (PlayerInterface->PlayerGetItem(OutTopLeft, OutSlot) != InItemId)
+			return false;
+
+		const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(InItemId, GetWorld());
+		if (InSlot == EBagSlot::BankPool)
+		{
+			const int32 MovingFrom = OutSlot == EBagSlot::BankPool ? OutTopLeft : INDEX_NONE;
+			return MovingFrom != InTopLeft && Bank->CanPlaceItemAt(Item, InTopLeft, MovingFrom);
+		}
+
+		return InSlot > EBagSlot::Unknown && InSlot < EBagSlot::LastValidBag &&
+			Inventory->CanPlaceItemAt(InSlot, Item, InTopLeft);
+	}
+
 	const int32 SourceItemId = PlayerInterface->PlayerGetItem(OutTopLeft, OutSlot);
 	if (SourceItemId != InItemId)
 		return false;
@@ -1649,6 +1718,12 @@ bool UInventoryNetComponent::ValidatePlayerUnequipItem(int32 InTopLeft, EBagSlot
 		return false;
 
 	const UInventoryItemEquipable* ConsideredItem = Equipment->GetEquippedItem(OutSlot);
+	if (InSlot == EBagSlot::BankPool)
+	{
+		const UBankComponent* Bank = PlayerInterface->GetBankComponent();
+		return Bank && CanUseBank() && Bank->CanPlaceItemAt(ConsideredItem, InTopLeft);
+	}
+
 	if (!PlayerInterface->GetInventoryComponent()->CanPlaceItemAt(InSlot, ConsideredItem, InTopLeft))
 		return false;
 
@@ -1666,6 +1741,8 @@ bool UInventoryNetComponent::ValidatePlayerEquipItemFromInventory(int32 InItemId
 	if (InItemId <= 0)
 		return false;
 
+	if (OutSlot == EBagSlot::BankPool && !CanUseBank())
+		return false;
 	if (PlayerInterface->PlayerGetItem(OutTopLeft, OutSlot) != InItemId)
 		return false;
 
@@ -1755,7 +1832,25 @@ bool UInventoryNetComponent::ValidateTransferCoinTo(UCoinComponent* GivingCompon
 	if (!IsPlayerOwnedCoin(GivingComponent) || !IsPlayerOwnedCoin(ReceivingComponent))
 		return false;
 
-	return FCoinValue::CanPayWithChange(GivingComponent->GetPurseContent(), RemovedCoinValue);
+	if (GivingComponent == ReceivingComponent || RemovedCoinValue.IsEmpty())
+		return false;
+
+	const UCoinComponent* Bank = PlayerInterface->GetBankCoin();
+	if (GivingComponent == Bank || ReceivingComponent == Bank)
+	{
+		const UCoinComponent* Other = GivingComponent == Bank ? ReceivingComponent : GivingComponent;
+		if (!CanUseBank() || Other != PlayerInterface->GetCoinComponent())
+			return false;
+	}
+
+	// Dragging coins debits the selected denominations. The debit cannot make change.
+	const FCoinValue& Source = GivingComponent->GetPurseContent();
+	const FCoinValue& Destination = ReceivingComponent->GetPurseContent();
+	return FCoinValue::CanPay(Source, RemovedCoinValue) &&
+		Destination.CopperPieces <= MAX_int32 - AddedCoinValue.CopperPieces &&
+		Destination.SilverPieces <= MAX_int32 - AddedCoinValue.SilverPieces &&
+		Destination.GoldPieces <= MAX_int32 - AddedCoinValue.GoldPieces &&
+		Destination.PlatinumPieces <= MAX_int32 - AddedCoinValue.PlatinumPieces;
 }
 
 //----------------------------------------------------------------------------------------------------------------------

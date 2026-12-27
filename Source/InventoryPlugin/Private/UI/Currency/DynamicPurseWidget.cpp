@@ -11,6 +11,7 @@ void UDynamicPurseWidget::InitWidget(UCoinComponent* Owner)
 	if (PursePointer)
 	{
 		PursePointer->PurseDispatcher.RemoveAll(this);
+		PursePointer->PurseDispatcher_Server.RemoveAll(this);
 	}
 
 	// Set new purse pointer
@@ -20,6 +21,7 @@ void UDynamicPurseWidget::InitWidget(UCoinComponent* Owner)
 	if (PursePointer)
 	{
 		PursePointer->PurseDispatcher.AddDynamic(this, &UDynamicPurseWidget::Refresh);
+		PursePointer->PurseDispatcher_Server.AddDynamic(this, &UDynamicPurseWidget::Refresh);
 	}
 
 	// Setup each currency widget with correct currency type

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Definitions.h"
 #include "UObject/Interface.h"
 #include "FieldRepairInterface.generated.h"
 
