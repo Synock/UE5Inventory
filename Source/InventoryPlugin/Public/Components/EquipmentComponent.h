@@ -370,6 +370,8 @@ public:
 	/** Return the equipped item occupying a slot, including a multi-slot item's secondary slots. */
 	const UInventoryItemEquipable* GetItemCoveringSlot(EEquipmentSlot InSlot) const;
 
+	const UInventoryItemEquipable* GetBagForSlot(EBagSlot BagSlot) const;
+
 	/**
 	 *
 	 */

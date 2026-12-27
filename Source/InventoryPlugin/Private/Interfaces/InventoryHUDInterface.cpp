@@ -77,7 +77,7 @@ static void ApplyWindowViewportPosition(UUserWidget* Window, FVector2D DesiredPo
 	}
 
 	const FVector2D ClampedPosition = InventoryHUDPositioning::ClampWindowPositionToViewport(
-		DesiredPosition, Window->GetDesiredSize(), ViewportX, ViewportY);
+		DesiredPosition, Window->GetDesiredSize() * UWidgetLayoutLibrary::GetViewportScale(Window), ViewportX, ViewportY);
 
 	Window->SetAlignmentInViewport(FVector2D::ZeroVector);
 	Window->SetPositionInViewport(ClampedPosition, true);
@@ -401,9 +401,8 @@ void IInventoryHUDInterface::HandleBag_Implementation(EBagSlot InputBagSlot,
 	if (!EquipInterface)
 		return;
 
-	const EEquipmentSlot EquipSlot = UInventoryComponent::GetInventorySlotFromBagSlot(InputBagSlot);
 	const UEquipmentComponent* Equipment = EquipInterface->GetEquipmentComponentConst();
-	const UInventoryItemEquipable* BagItem = Equipment ? Equipment->GetItemCoveringSlot(EquipSlot) : nullptr;
+	const UInventoryItemEquipable* BagItem = Equipment ? Equipment->GetBagForSlot(InputBagSlot) : nullptr;
 	if (!BagItem)
 		return;
 
@@ -473,7 +472,7 @@ void IInventoryHUDInterface::DisplayBag_Implementation(EBagSlot InputBagSlot)
 
 	IInventoryBagWindowInterface::Execute_ShowBagWindow(WindowObj);
 
-	if (ShouldApplyInitialCursorPosition(WindowObj))
+	if (const UWidget* Window = Cast<UWidget>(WindowObj); Window && Window->IsVisible() && ShouldApplyInitialCursorPosition(WindowObj))
 	{
 		if (UUserWidget* BagWidget = Cast<UUserWidget>(WindowObj))
 		{

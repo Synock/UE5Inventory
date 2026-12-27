@@ -1482,6 +1482,27 @@ const UInventoryItemEquipable* UEquipmentComponent::GetItemCoveringSlot(EEquipme
 
 //----------------------------------------------------------------------------------------------------------------------
 
+const UInventoryItemEquipable* UEquipmentComponent::GetBagForSlot(EBagSlot BagSlot) const
+{
+	const EEquipmentSlot EquipSlot = UInventoryComponent::GetInventorySlotFromBagSlot(BagSlot);
+	const int32 Index = static_cast<int32>(EquipSlot);
+	if (EquipSlot == EEquipmentSlot::Unknown || !Equipment.IsValidIndex(Index))
+		return nullptr;
+
+	// A backpack can cover both shoulders but has storage only at its equipped slot.
+	// An integrated belt pouch is stored at Waist and owns the first waist bag.
+	const UInventoryItemEquipable* Item = Equipment[Index];
+	if (!Item && BagSlot == EBagSlot::WaistBag1)
+	{
+		const auto* Belt = GetItemAtSlot(EEquipmentSlot::Waist);
+		if (Belt && Belt == GetItemCoveringSlot(EquipSlot))
+			Item = Belt;
+	}
+	return Cast<IInventoryItemBagInterface>(Item) ? Item : nullptr;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 bool UEquipmentComponent::RemoveItem(EEquipmentSlot InSlot)
 {
 	if (IsEquipmentItemInUse(InSlot))

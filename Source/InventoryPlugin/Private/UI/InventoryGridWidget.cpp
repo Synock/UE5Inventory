@@ -43,7 +43,7 @@ bool UInventoryGridWidget::IsValidCoordinate(int32 X, int32 Y) const
 
 bool UInventoryGridWidget::IsWithinGridBounds(int32 TopLeftIndex, int32 ItemWidth, int32 ItemHeight) const
 {
-	if (!IsValidGridIndex(TopLeftIndex))
+	if (ItemWidth <= 0 || ItemHeight <= 0 || !IsValidGridIndex(TopLeftIndex))
 		return false;
 
 	const int32 StartX = TopLeftIndex % Width;
@@ -199,6 +199,10 @@ void UInventoryGridWidget::CreateNewItem(const FMinimalItemStorage& ItemStorage)
 		return;
 	}
 
+	// A replacement bag and its contents can arrive in separate replication updates.
+	if (!IsWithinGridBounds(ItemStorage.TopLeftID, Item->Width, Item->Height))
+		return;
+
 	UItemWidget* ItemWidget = CreateWidget<UItemWidget>(GetOwningPlayer(), ItemWidgetClass);
 	if (!ItemWidget)
 	{
@@ -240,6 +244,7 @@ void UInventoryGridWidget::FullRefresh()
 	{
 		CreateNewItem(NewItem);
 	}
+	OnGridRefreshed.ExecuteIfBound();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -395,10 +400,14 @@ void UInventoryGridWidget::InitData(AActor* Owner, EBagSlot InputBagSlot, int32 
 	{
 		const EEquipmentSlot RelatedSlot = UInventoryComponent::GetInventorySlotFromBagSlot(BagID);
 
-		const UEquipmentComponent* Equipment = PC->GetEquipmentForInventory()->GetEquipmentComponentConst();
+		const IEquipmentInterface* Equipped = PC->GetEquipmentForInventory();
+		const UEquipmentComponent* Equipment = Equipped ? Equipped->GetEquipmentComponentConst() : nullptr;
 		const IInventoryItemBagInterface* BagItem = Cast<IInventoryItemBagInterface>(
-			Equipment ? Equipment->GetItemCoveringSlot(RelatedSlot) : nullptr);
+			Equipment ? Equipment->GetBagForSlot(BagID) : nullptr);
 
+		// A window can be reused for a different container in the same equipment slot.
+		AmmoTypeLimiter = EAmmoType::Unknown;
+		MaximumBagSize = EItemSize::Giant;
 		if (!BagItem)
 		{
 			UE_LOG(LogInventoryPlugin, Warning, TEXT("InitData: No bag item found for equipment slot %d — grid defaults to 4x4"), static_cast<int32>(RelatedSlot));
@@ -595,6 +604,21 @@ void UInventoryGridWidget::DeInitData()
 			if (UInventoryComponent* IC = PC->GetInventoryComponent())
 				IC->FullInventoryDispatcher.RemoveAll(this);
 		}
+	}
+
+	if (UInventoryComponent::GetInventorySlotFromBagSlot(BagID) != EEquipmentSlot::Unknown)
+	{
+		BagID = EBagSlot::Unknown;
+		ActorOwner = nullptr;
+		AmmoTypeLimiter = EAmmoType::Unknown;
+		MaximumBagSize = EItemSize::Giant;
+		DrawDropLocation = false;
+		DraggedItemTopLeftID = INDEX_NONE;
+		HoveredCell = INDEX_NONE;
+		ItemList.Reset();
+		ItemGrid.Init(nullptr, Width * Height);
+		if (GridCanvasPanel)
+			GridCanvasPanel->ClearChildren();
 	}
 
 	ClearItemLookupMap();

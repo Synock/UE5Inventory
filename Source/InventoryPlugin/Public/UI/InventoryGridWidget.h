@@ -163,6 +163,9 @@ protected:
 public:
 	UInventoryGridWidget(const FObjectInitializer& ObjectInitializer);
 
+	// Container summaries read the finished grid, independent of inventory delegate order.
+	FSimpleDelegate OnGridRefreshed;
+
 	void ResizeBagArea(int32 InputWidth, int32 InputHeight);
 
 	UFUNCTION()

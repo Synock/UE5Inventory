@@ -119,6 +119,8 @@ bool FBeltMultiSlotPouchTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Combined item fits Waist without a separate belt"),
 		Equipment->CanEquipItemAt(Combined, EEquipmentSlot::Waist));
 	Equipment->EquipItem(Combined, EEquipmentSlot::Waist);
+	TestTrue(TEXT("The belt owns the first waist bag"), Equipment->GetBagForSlot(EBagSlot::WaistBag1) == Combined);
+	TestNull(TEXT("The belt has no second bag"), Equipment->GetBagForSlot(EBagSlot::WaistBag2));
 	TestEqual(TEXT("Integrated pouch is found through the covered bag slot"),
 		Equipment->GetItemCoveringSlot(EEquipmentSlot::WaistBag1), static_cast<const UInventoryItemEquipable*>(Combined));
 	TestEqual(TEXT("Waist bag storage maps to the first pouch grid"),
