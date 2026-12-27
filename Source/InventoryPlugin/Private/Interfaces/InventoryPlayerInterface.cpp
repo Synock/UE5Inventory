@@ -987,7 +987,11 @@ void IInventoryPlayerInterface::Server_TransferCoinTo(UCoinComponent* GivingComp
                                                        const FCoinValue& AddedCoinValue)
 {
 	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
+	{
+		if (GivingComponent == GetStagingAreaCoin() || ReceivingComponent == GetStagingAreaCoin())
+			Comp->BeginStagingUpdate();
 		Comp->Server_TransferCoinTo(GivingComponent, ReceivingComponent, RemovedCoinValue, AddedCoinValue);
+	}
 }
 
 void IInventoryPlayerInterface::Server_DropItemFromInventory(int32 TopLeft, EBagSlot Slot, FVector DropLocation)
@@ -1005,13 +1009,19 @@ void IInventoryPlayerInterface::Server_DropItemFromEquipment(EEquipmentSlot Slot
 void IInventoryPlayerInterface::Server_CancelStagingArea()
 {
 	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
+	{
+		Comp->BeginStagingUpdate();
 		Comp->Server_CancelStagingArea();
+	}
 }
 
 void IInventoryPlayerInterface::Server_ReturnStagingItem(FGuid ReservationId)
 {
 	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
+	{
+		Comp->BeginStagingUpdate();
 		Comp->Server_ReturnStagingItem(ReservationId);
+	}
 }
 
 void IInventoryPlayerInterface::Server_TransferStagingToActor(AActor* TargetActor)
@@ -1023,14 +1033,20 @@ void IInventoryPlayerInterface::Server_TransferStagingToActor(AActor* TargetActo
 void IInventoryPlayerInterface::Server_MoveEquipmentToStagingArea(int32 InItemId, EEquipmentSlot OutSlot)
 {
 	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
+	{
+		Comp->BeginStagingUpdate();
 		Comp->Server_MoveEquipmentToStagingArea(InItemId, OutSlot);
+	}
 }
 
 void IInventoryPlayerInterface::Server_MoveInventoryItemToStagingArea(int32 InItemId, int32 OutTopLeft,
                                                                        EBagSlot OutSlot)
 {
 	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
+	{
+		Comp->BeginStagingUpdate();
 		Comp->Server_MoveInventoryItemToStagingArea(InItemId, OutTopLeft, OutSlot);
+	}
 }
 
 void IInventoryPlayerInterface::Server_PlayerAddKeyFromInventory(int32 InTopLeft, EBagSlot InSlot, int32 InItemId)

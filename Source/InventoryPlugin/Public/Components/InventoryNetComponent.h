@@ -41,6 +41,10 @@ class INVENTORYPLUGIN_API UInventoryNetComponent : public UActorComponent
 public:
 	UInventoryNetComponent();
 
+	FSimpleMulticastDelegate OnStagingChanged;
+	void BeginStagingUpdate();
+	bool IsStagingPending() const;
+
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
@@ -451,6 +455,15 @@ protected:
 	void RejectLootRequest();
 
 private:
+	int32 PendingStagingUpdates = 0;
+	TArray<FGuid> ExpectedReservations;
+	FCoinValue ExpectedCoins;
+
+	void AcknowledgeStagingUpdate();
+
+	UFUNCTION(Client, Reliable)
+	void Client_StagingUpdated(const TArray<FGuid>& Reservations, FCoinValue Coins);
+
 	UPROPERTY()
 	TScriptInterface<IInventoryPlayerInterface> CachedPlayerInterfaceObject;
 

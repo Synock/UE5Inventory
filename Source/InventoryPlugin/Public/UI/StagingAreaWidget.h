@@ -67,6 +67,7 @@ protected:
 	// Initialization & Refresh
 	// ============================================================================
 
+public:
 	/**
 	 * Initialize the staging area widget with component reference and bind to dispatcher
 	 */

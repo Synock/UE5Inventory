@@ -364,6 +364,10 @@ void UInventoryNetComponent::Server_TransferCoinTo_Implementation(UCoinComponent
 {
 	if (ValidateTransferCoinTo(GivingComponent, ReceivingComponent, RemovedCoinValue, AddedCoinValue))
 		HandleTransferCoinTo(GivingComponent, ReceivingComponent, RemovedCoinValue, AddedCoinValue);
+
+	if (PlayerInterface && (GivingComponent == PlayerInterface->GetStagingAreaCoin() ||
+		ReceivingComponent == PlayerInterface->GetStagingAreaCoin()))
+		AcknowledgeStagingUpdate();
 }
 
 bool UInventoryNetComponent::Server_TransferCoinTo_Validate(UCoinComponent* GivingComponent,
@@ -548,14 +552,74 @@ bool UInventoryNetComponent::Server_PlayerRepairAllEquipment_Validate(const FCoi
 
 // --- Staging ---
 
+void UInventoryNetComponent::BeginStagingUpdate()
+{
+	++PendingStagingUpdates;
+	OnStagingChanged.Broadcast();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryNetComponent::AcknowledgeStagingUpdate()
+{
+	TArray<FGuid> Reservations;
+	UStagingAreaComponent* Items = PlayerInterface ? PlayerInterface->GetStagingAreaItems() : nullptr;
+	if (Items)
+	{
+		for (const FInventoryEscrowItem& Entry : Items->GetStagingAreaItems())
+			Reservations.Add(Entry.ReservationId);
+	}
+
+	UCoinComponent* Coins = PlayerInterface ? PlayerInterface->GetStagingAreaCoin() : nullptr;
+	Client_StagingUpdated(Reservations, Coins ? Coins->GetPurseContent() : FCoinValue());
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryNetComponent::Client_StagingUpdated_Implementation(const TArray<FGuid>& Reservations, FCoinValue Coins)
+{
+	PendingStagingUpdates = FMath::Max(0, PendingStagingUpdates - 1);
+	ExpectedReservations = Reservations;
+	ExpectedCoins = Coins;
+	OnStagingChanged.Broadcast();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+bool UInventoryNetComponent::IsStagingPending() const
+{
+	if (PendingStagingUpdates > 0 || !PlayerInterface)
+		return true;
+
+	// The reliable response can arrive before either replicated component.
+	const UStagingAreaComponent* Items = PlayerInterface->GetStagingAreaItems();
+	const UCoinComponent* Coins = PlayerInterface->GetStagingAreaCoin();
+	if (!Items || !Coins || ExpectedReservations.Num() != Items->GetStagingAreaItems().Num())
+		return true;
+
+	for (int32 Index = 0; Index < ExpectedReservations.Num(); ++Index)
+	{
+		if (ExpectedReservations[Index] != Items->GetStagingAreaItems()[Index].ReservationId)
+			return true;
+	}
+
+	const FCoinValue& Visible = Coins->GetPurseContent();
+	return Visible.CopperPieces != ExpectedCoins.CopperPieces || Visible.SilverPieces != ExpectedCoins.SilverPieces ||
+		Visible.GoldPieces != ExpectedCoins.GoldPieces || Visible.PlatinumPieces != ExpectedCoins.PlatinumPieces;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UInventoryNetComponent::Server_CancelStagingArea_Implementation()
 {
 	HandleCancelStagingArea();
+	AcknowledgeStagingUpdate();
 }
 
 void UInventoryNetComponent::Server_ReturnStagingItem_Implementation(FGuid ReservationId)
 {
 	HandleReturnStagingItem(ReservationId);
+	AcknowledgeStagingUpdate();
 }
 
 void UInventoryNetComponent::Server_ClaimPendingDelivery_Implementation(FGuid DeliveryId)
@@ -597,12 +661,14 @@ bool UInventoryNetComponent::Server_TransferStagingToActor_Validate(AActor* Targ
 
 void UInventoryNetComponent::Server_MoveEquipmentToStagingArea_Implementation(int32 InItemId, EEquipmentSlot OutSlot)
 {
-	HandleMoveEquipmentToStagingArea(InItemId, OutSlot);
+	if (ValidateMoveEquipmentToStagingArea(InItemId, OutSlot))
+		HandleMoveEquipmentToStagingArea(InItemId, OutSlot);
+	AcknowledgeStagingUpdate();
 }
 
 bool UInventoryNetComponent::Server_MoveEquipmentToStagingArea_Validate(int32 InItemId, EEquipmentSlot OutSlot)
 {
-	return ValidateMoveEquipmentToStagingArea(InItemId, OutSlot);
+	return InItemId > 0 && OutSlot > EEquipmentSlot::Unknown && OutSlot < EEquipmentSlot::Last;
 }
 
 void UInventoryNetComponent::Server_MoveInventoryItemToStagingArea_Implementation(int32 InItemId, int32 OutTopLeft,
@@ -611,15 +677,19 @@ void UInventoryNetComponent::Server_MoveInventoryItemToStagingArea_Implementatio
 	if (OutSlot == EBagSlot::BankPool)
 	{
 		Client_BankRequestRejected();
-		return;
 	}
-	HandleMoveInventoryItemToStagingArea(InItemId, OutTopLeft, OutSlot);
+	else if (ValidateMoveInventoryItemToStagingArea(InItemId, OutTopLeft, OutSlot))
+	{
+		HandleMoveInventoryItemToStagingArea(InItemId, OutTopLeft, OutSlot);
+	}
+	AcknowledgeStagingUpdate();
 }
 
 bool UInventoryNetComponent::Server_MoveInventoryItemToStagingArea_Validate(int32 InItemId, int32 OutTopLeft,
                                                                               EBagSlot OutSlot)
 {
-	return ValidateMoveInventoryItemToStagingArea(InItemId, OutTopLeft, OutSlot);
+	return InItemId > 0 && OutTopLeft >= 0 && OutTopLeft <= 4095 &&
+		((OutSlot > EBagSlot::Unknown && OutSlot < EBagSlot::LastValidBag) || OutSlot == EBagSlot::BankPool);
 }
 
 // --- Keys ---
@@ -1334,8 +1404,15 @@ void UInventoryNetComponent::HandleCancelStagingArea()
 
 	if (StagingCoin && StagingCoin->HasContent() && PlayerCoin)
 	{
-		PlayerCoin->AddCoins(StagingCoin->GetPurseContent());
-		StagingCoin->ClearPurse();
+		const FCoinValue& Held = StagingCoin->GetPurseContent();
+		const FCoinValue& Carried = PlayerCoin->GetPurseContent();
+		// Leave any overflow in escrow instead of discarding it in AddCoins.
+		const FCoinValue Refund(FMath::Min(Held.CopperPieces, MAX_int32 - Carried.CopperPieces),
+			FMath::Min(Held.SilverPieces, MAX_int32 - Carried.SilverPieces),
+			FMath::Min(Held.GoldPieces, MAX_int32 - Carried.GoldPieces),
+			FMath::Min(Held.PlatinumPieces, MAX_int32 - Carried.PlatinumPieces));
+		StagingCoin->RemoveCoins(Refund);
+		PlayerCoin->AddCoins(Refund);
 	}
 	else if (StagingCoin && StagingCoin->HasContent())
 	{
@@ -1547,21 +1624,18 @@ void UInventoryNetComponent::HandleMoveInventoryItemToStagingArea(int32 InItemId
 	if (!StagingItems || !InventoryComp || !StagingItems->HasCapacity())
 		return;
 
-	// Get current durability from inventory before moving
-	float ItemDurability = 100.0f;
-	if (InventoryComp)
-	{
-		const TArray<FMinimalItemStorage>& BagContents = InventoryComp->GetBagConst(OutSlot);
-		for (const FMinimalItemStorage& Item : BagContents)
-		{
-			if (Item.TopLeftID == OutTopLeft && Item.ItemID == InItemId)
-			{
-				ItemDurability = Item.Durability;
-				break;
-			}
-		}
-	}
+	if (OutSlot == EBagSlot::BankPool)
+		return;
 
+	const FMinimalItemStorage* Source = InventoryComp->GetBagConst(OutSlot).FindByPredicate(
+		[OutTopLeft, InItemId](const FMinimalItemStorage& Entry)
+		{
+			return Entry.TopLeftID == OutTopLeft && Entry.ItemID == InItemId;
+		});
+	if (!Source)
+		return;
+
+	const float ItemDurability = Source->Durability;
 	const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(InItemId, GetWorld());
 	if (!Item)
 		return;
@@ -1574,6 +1648,9 @@ void UInventoryNetComponent::HandleMoveInventoryItemToStagingArea(int32 InItemId
 	Escrow.EffectiveWeight = InventoryComp->GetEffectiveItemWeight(OutSlot, Item);
 
 	PlayerInterface->PlayerRemoveItem(OutTopLeft, OutSlot);
+	if (PlayerInterface->PlayerGetItem(OutTopLeft, OutSlot) == InItemId)
+		return;
+
 	if (!InventoryComp->ReserveItemFootprint(Escrow.ReservationId, OutSlot, Item, OutTopLeft) ||
 		!StagingItems->AddItemToStagingArea(Escrow))
 	{
@@ -1840,6 +1917,14 @@ bool UInventoryNetComponent::ValidateTransferCoinTo(UCoinComponent* GivingCompon
 	{
 		const UCoinComponent* Other = GivingComponent == Bank ? ReceivingComponent : GivingComponent;
 		if (!CanUseBank() || Other != PlayerInterface->GetCoinComponent())
+			return false;
+	}
+
+	const UCoinComponent* Staging = PlayerInterface->GetStagingAreaCoin();
+	if (GivingComponent == Staging || ReceivingComponent == Staging)
+	{
+		const UCoinComponent* Other = GivingComponent == Staging ? ReceivingComponent : GivingComponent;
+		if (Other != PlayerInterface->GetCoinComponent())
 			return false;
 	}
 
