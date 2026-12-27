@@ -44,6 +44,7 @@ protected:
 	IInventoryPlayerInterface* GetInventoryPlayerInterface() const;
 
 	virtual void RefreshInternal() override;
+	virtual bool IsGridItem() const override { return ParentGrid != nullptr; }
 
 	// C++ override to forward to the Blueprint event
 	virtual void NativeOnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;

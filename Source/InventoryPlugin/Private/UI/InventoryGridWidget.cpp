@@ -2,6 +2,7 @@
 
 #include "UI/InventoryGridGeometry.h"
 #include "Rendering/DrawElements.h"
+#include "Styling/CoreStyle.h"
 
 #include "InventoryPlugin.h"
 #include "BagStorage.h"
@@ -280,6 +281,14 @@ void UInventoryGridWidget::NativePreConstruct()
 void UInventoryGridWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
+
+	if (GridBorder && UItemBaseWidget::SlotStyle)
+	{
+		FSlateBrush Surface = UItemBaseWidget::SlotStyle->GridBody;
+		Surface.SetImageSize(GridBorder->Background.GetImageSize());
+		GridBorder->SetBrush(Surface);
+		GridBorder->SetBrushColor(FLinearColor::White);
+	}
 
 	// Auto-init when BagID is pre-configured in Blueprint (EditDefaultsOnly) for all player-owned
 	// bag slots. LootPool is excluded because it requires an explicit world-actor owner — call
@@ -984,22 +993,7 @@ int32 UInventoryGridWidget::NativePaint(const FPaintArgs& Args, const FGeometry&
 
 	if (const auto& Style = UItemBaseWidget::SlotStyle)
 	{
-		// Occupied cells share one background on the item, including multi-cell items.
-		const FVector2D Size(TileSize, TileSize);
-		const FLinearColor Tint = InWidgetStyle.GetColorAndOpacityTint();
-		const int32 TileLayer = ++Context.MaxLayer;
-		for (int32 Cell = 0; Cell < Width * Height; ++Cell)
-		{
-			if (ItemGrid.IsValidIndex(Cell) && ItemGrid[Cell])
-				continue;
-
-			const FVector2D Position = LocalTopLeft + FVector2D(Cell % Width, Cell / Width) * TileSize;
-			FSlateDrawElement::MakeBox(OutDrawElements, TileLayer,
-				AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
-				&Style->Plate, bParentEnabled ? ESlateDrawEffect::None : ESlateDrawEffect::DisabledEffect, Tint);
-			if (bParentEnabled && Cell == HoveredCell && IsHovered() && !DrawDropLocation)
-				Style->DrawRim(OutDrawElements, TileLayer, AllottedGeometry, Position, Size, Style->Hover * Tint);
-		}
+		DrawGrid(Context, LocalTopLeft, *Style);
 	}
 	else
 	{
@@ -1013,6 +1007,87 @@ int32 UInventoryGridWidget::NativePaint(const FPaintArgs& Args, const FGeometry&
 	DrawBackground(Context, LocalTopLeft);
 
 	return FMath::Max(MaxLayerId, Context.MaxLayer);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryGridWidget::DrawGrid(FPaintContext& Context, const FVector2D& Origin, const FInventorySlotStyle& Style) const
+{
+	const FGeometry& Geometry = Context.AllottedGeometry;
+	const float Scale = Geometry.GetAccumulatedLayoutTransform().GetScale();
+	if (Width <= 0 || Height <= 0 || TileSize <= 0.f || Scale <= 0.f)
+		return;
+
+	const float Line = InventoryGridGeometry::DividerWidth(Scale);
+	const float Right = Width * TileSize;
+	const float Bottom = Height * TileSize;
+	const FLinearColor Tint = Context.WidgetStyle.GetColorAndOpacityTint();
+	const ESlateDrawEffect Effect = Context.bParentEnabled ? ESlateDrawEffect::None : ESlateDrawEffect::DisabledEffect;
+	const FSlateBrush* Brush = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
+	const int32 GridLayer = ++Context.MaxLayer;
+	const int32 DetailLayer = ++Context.MaxLayer;
+	auto DrawBox = [&](int32 Layer, float X, float Y, float W, float H, const FLinearColor& Color)
+	{
+		const FSlateLayoutTransform Offset(FVector2f(Origin) + FVector2f(X, Y));
+		FSlateDrawElement::MakeBox(Context.OutDrawElements, Layer,
+			Geometry.ToPaintGeometry(FVector2f(W, H), Offset), Brush, Effect, Color * Tint);
+	};
+
+	auto ItemAt = [this](int32 Index) -> const UItemWidget*
+	{
+		return ItemGrid.IsValidIndex(Index) ? ItemGrid[Index].Get() : nullptr;
+	};
+
+	// Each cell owns its top and left edges. A shared item suppresses the intervening edge.
+	for (int32 Row = 0; Row < Height; ++Row)
+	{
+		for (int32 Column = 0; Column < Width; ++Column)
+		{
+			const int32 Index = Row * Width + Column;
+			const UItemWidget* Item = ItemAt(Index);
+			const float X = Column * TileSize;
+			const float Y = Row * TileSize;
+			if (Column && InventoryGridGeometry::HasDivider(Item, ItemAt(Index - 1)))
+				DrawBox(GridLayer, X - Line * .5f, Y, Line, TileSize, Style.Divider);
+			if (Row && InventoryGridGeometry::HasDivider(Item, ItemAt(Index - Width)))
+				DrawBox(GridLayer, X, Y - Line * .5f, TileSize, Line, Style.Divider);
+
+			if (Column && Row && InventoryGridGeometry::HasIntersection(
+				ItemAt(Index - Width - 1), ItemAt(Index - Width), ItemAt(Index - 1), Item))
+			{
+				DrawBox(DetailLayer, X - Line, Y - Line, 2 * Line, 2 * Line, Style.Intersection);
+			}
+		}
+	}
+
+	// Keep the rim inside the grid so scroll panels do not clip the outer edges.
+	auto DrawFrame = [&](float Inset, float Thickness, const FLinearColor& Color)
+	{
+		DrawBox(DetailLayer, Inset, Inset, Right - 2 * Inset, Thickness, Color);
+		DrawBox(DetailLayer, Inset, Bottom - Inset - Thickness, Right - 2 * Inset, Thickness, Color);
+		DrawBox(DetailLayer, Inset, Inset, Thickness, Bottom - 2 * Inset, Color);
+		DrawBox(DetailLayer, Right - Inset - Thickness, Inset, Thickness, Bottom - 2 * Inset, Color);
+	};
+	DrawFrame(0.f, Line, Style.GridRim);
+	DrawFrame(Line, Line, FLinearColor(0, 0, 0, .76f));
+	DrawFrame(2 * Line, 2 * Line, FLinearColor(0, 0, 0, .24f));
+
+	const float Corner = FMath::Min(9.f, TileSize * .5f);
+	for (float X : {0.f, Right - Line})
+	{
+		for (float Y : {0.f, Bottom - Line})
+		{
+			DrawBox(DetailLayer, X == 0.f ? 0.f : Right - Corner, Y, Corner, Line, Style.Corner);
+			DrawBox(DetailLayer, X, Y == 0.f ? 0.f : Bottom - Corner, Line, Corner, Style.Corner);
+		}
+	}
+
+	if (Context.bParentEnabled && IsHovered() && !DrawDropLocation && IsValidGridIndex(HoveredCell) && !ItemAt(HoveredCell))
+	{
+		const FVector2D Position = Origin + FVector2D(HoveredCell % Width, HoveredCell / Width) * TileSize;
+		Style.DrawRim(Context.OutDrawElements, ++Context.MaxLayer, Geometry, Position,
+			FVector2D(TileSize, TileSize), Style.Hover * Tint);
+	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -1057,4 +1132,3 @@ void UInventoryGridWidget::DrawBackground(FPaintContext& Context, const FVector2
 
 	UWidgetBlueprintLibrary::DrawBox(Context, DrawPosition, DrawSize, DropHighlightBrush, Tint);
 }
-

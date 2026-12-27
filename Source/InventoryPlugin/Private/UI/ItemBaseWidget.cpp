@@ -37,7 +37,7 @@ void UItemBaseWidget::NativeConstruct()
 	if (BackgroundBorder)
 	{
 		// Auto-sized equipment rows must keep the original brush's desired size.
-		FSlateBrush Plate = SlotStyle->Plate;
+		FSlateBrush Plate = IsGridItem() ? SlotStyle->Occupied : SlotStyle->Plate;
 		Plate.SetImageSize(BackgroundBorder->Background.GetImageSize());
 		BackgroundBorder->SetBrush(Plate);
 		BackgroundBorder->SetBrushColor(FLinearColor::White);
@@ -324,5 +324,3 @@ void UItemBaseWidget::OnLockStateChanged_Implementation(bool bLocked)
 		ItemImage->SetColorAndOpacity(TargetColor);
 	}
 }
-
-

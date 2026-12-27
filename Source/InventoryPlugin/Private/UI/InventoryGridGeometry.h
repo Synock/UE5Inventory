@@ -2,8 +2,29 @@
 
 #include "Layout/Geometry.h"
 
+class UItemWidget;
+
 namespace InventoryGridGeometry
 {
+	inline bool HasDivider(const UItemWidget* First, const UItemWidget* Second)
+	{
+		// Adjacent copies can have the same item ID, but each placement has its own widget.
+		return !First || First != Second;
+	}
+
+	inline bool HasIntersection(const UItemWidget* TopLeft, const UItemWidget* TopRight,
+		const UItemWidget* BottomLeft, const UItemWidget* BottomRight)
+	{
+		return HasDivider(TopLeft, TopRight) && HasDivider(BottomLeft, BottomRight) &&
+			HasDivider(TopLeft, BottomLeft) && HasDivider(TopRight, BottomRight);
+	}
+
+	inline float DividerWidth(float Scale)
+	{
+		// Slate snaps box edges to pixels. Keep their separation a whole number of screen pixels.
+		return FMath::Max(1, FMath::RoundToInt(Scale)) / Scale;
+	}
+
 	inline const FGeometry* ResolveGridGeometry(const FGeometry* CanvasGeometry, const FGeometry* BorderGeometry)
 	{
 		return CanvasGeometry ? CanvasGeometry : BorderGeometry;

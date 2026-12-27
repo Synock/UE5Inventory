@@ -86,4 +86,41 @@ bool FInventoryGridNestedGeometryDropTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+//----------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryGridDividerTest,
+	"InventoryPlugin.UI.InventoryGrid.SharedDividers",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FInventoryGridDividerTest::RunTest(const FString& Parameters)
+{
+	const auto* First = NewObject<UItemWidget>();
+	const auto* Second = NewObject<UItemWidget>();
+
+	using namespace InventoryGridGeometry;
+	TestTrue(TEXT("Empty cells keep a shared edge"), HasDivider(nullptr, nullptr));
+	TestTrue(TEXT("An item keeps its outer edge"), HasDivider(First, nullptr));
+	TestTrue(TEXT("Distinct placements remain separate"), HasDivider(First, Second));
+	TestFalse(TEXT("No edge crosses one footprint"), HasDivider(First, First));
+
+	TestTrue(TEXT("Empty crossing"), HasIntersection(nullptr, nullptr, nullptr, nullptr));
+	TestTrue(TEXT("Adjacent placements meet at a crossing"), HasIntersection(First, Second, nullptr, nullptr));
+	TestFalse(TEXT("No mark inside a large item"), HasIntersection(First, First, First, First));
+	TestFalse(TEXT("No mark along a wide item"), HasIntersection(First, First, Second, nullptr));
+	TestFalse(TEXT("No mark along a tall item"), HasIntersection(nullptr, First, Second, First));
+
+	for (float Scale : {2.f / 3.f, 1.f, 1.25f, 4.f / 3.f, 2.f})
+	{
+		const float Pixels = DividerWidth(Scale) * Scale;
+		TestTrue(TEXT("Dividers stay at least one pixel wide"), Pixels >= 1.f);
+		for (int32 Column = 1; Column < 12; ++Column)
+		{
+			const float Center = .37f + Column * 40.f * Scale;
+			const int32 Width = FMath::RoundToInt(Center + Pixels * .5f) - FMath::RoundToInt(Center - Pixels * .5f);
+			TestEqual(TEXT("All columns have the same snapped line width"), Width, Scale == 2.f ? 2 : 1);
+		}
+	}
+	return true;
+}
+
 #endif

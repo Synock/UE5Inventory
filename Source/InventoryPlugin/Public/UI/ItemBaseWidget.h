@@ -15,6 +15,12 @@ class UItemBaseWidget;
 struct INVENTORYPLUGIN_API FInventorySlotStyle
 {
 	FSlateBrush Plate;
+	FSlateBrush GridBody;
+	FSlateBrush Occupied;
+	FLinearColor Divider;
+	FLinearColor Intersection;
+	FLinearColor GridRim;
+	FLinearColor Corner;
 	FLinearColor Hover;
 	FLinearColor Selected;
 	FLinearColor Valid;
@@ -131,6 +137,7 @@ protected:
 	virtual void NativeConstruct() override;
 	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
 		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+	virtual bool IsGridItem() const { return false; }
 	virtual const FLinearColor* GetSlotHighlight() const;
 
 	/** Called when right-click timer expires to show item description */
@@ -228,4 +235,3 @@ public:
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, BlueprintCosmetic, Category = "Inventory|UI|Events")
 	void Refresh();
 };
-
