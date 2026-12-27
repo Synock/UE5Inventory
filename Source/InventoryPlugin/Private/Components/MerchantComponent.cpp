@@ -129,7 +129,7 @@ bool UMerchantComponent::HasItem(int32 ItemID) const
 
 	for (auto& ItemData : DynamicMerchantPool)
 	{
-		if (ItemData.ItemID == ItemID)
+		if (ItemData.ItemID == ItemID && ItemData.Quantity > 0)
 			return true;
 	}
 	return false;
@@ -186,6 +186,7 @@ void UMerchantComponent::AddItem_Implementation(int32 ItemID)
 		if (DynamicItem.ItemID == ItemID)
 		{
 			DynamicItem.Quantity++;
+			MarkMerchantOwnerNetDirty(this);
 			return;
 		}
 	if (DynamicMerchantPool.Num() < DynamicPoolLimit)

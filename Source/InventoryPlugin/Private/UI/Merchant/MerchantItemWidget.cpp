@@ -49,15 +49,8 @@ void UMerchantItemWidget::UpdateDisplay(const FMerchantItemDataStruct& ItemData)
 	// Update item quantity
 	if (ItemQuantity)
 	{
-		if (ItemData.Quantity > 0)
-		{
-			ItemQuantity->SetText(FText::AsNumber(ItemData.Quantity));
-			ItemQuantity->SetVisibility(ESlateVisibility::Visible);
-		}
-		else
-		{
-			ItemQuantity->SetVisibility(ESlateVisibility::Collapsed);
-		}
+		ItemQuantity->SetText(ItemData.Quantity == -1 ? FText::FromString(TEXT("\u221e")) : FText::AsNumber(ItemData.Quantity));
+		ItemQuantity->SetVisibility(ESlateVisibility::Visible);
 	}
 
 	// Update item price using CoinDisplayWidget
@@ -188,4 +181,3 @@ void UMerchantItemWidget::NativeDestruct()
 }
 
 //----------------------------------------------------------------------------------------------------------------------
-

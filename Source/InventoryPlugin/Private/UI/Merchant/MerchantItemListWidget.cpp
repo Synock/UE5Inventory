@@ -255,6 +255,39 @@ void UMerchantItemListWidget::BeginStockRefresh()
 
 //----------------------------------------------------------------------------------------------------------------------
 
+void UMerchantItemListWidget::RefreshStock(const TArray<FMerchantItemDataStruct>& Stock)
+{
+	if (!ItemListView)
+		return;
+
+	// Preserve the entry widgets, scroll position and icon inspection when only prices or counts change.
+	bool bSameRows = ItemListView->GetNumItems() == Stock.Num();
+	for (int32 Index = 0; bSameRows && Index < Stock.Num(); ++Index)
+	{
+		const auto* Existing = Cast<UMerchantItemData>(ItemListView->GetItemAt(Index));
+		bSameRows = Existing && Existing->Data.Id == Stock[Index].Id;
+	}
+
+	if (!bSameRows)
+	{
+		BeginStockRefresh();
+		ClearList();
+		for (const FMerchantItemDataStruct& Item : Stock)
+			AddDataToList(Item);
+		return;
+	}
+
+	for (int32 Index = 0; Index < Stock.Num(); ++Index)
+	{
+		auto* Existing = CastChecked<UMerchantItemData>(ItemListView->GetItemAt(Index));
+		Existing->Data = Stock[Index];
+		if (auto* Entry = ItemListView->GetEntryWidgetFromItem<UMerchantItemWidget>(Existing))
+			Entry->UpdateDisplay(Existing->Data);
+	}
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UMerchantItemListWidget::CheckRefreshedStock()
 {
 	bRefreshingStock = false;
@@ -338,7 +371,8 @@ bool UMerchantItemListWidget::SelectItemByID_Implementation(int32 ItemID)
 		if (const UMerchantItemData* Data = Cast<UMerchantItemData>(Item);
 			Data && Data->Data.Id == ItemID)
 		{
-			ItemListView->SetSelectedItem(Item);
+			if (ItemListView->GetSelectedItem() != Item)
+				ItemListView->SetSelectedItem(Item);
 #if WITH_AUTOMATION_WORKER
 			LastProgrammaticSelectionItemIDForTests = ItemID;
 			++ProgrammaticSelectionCountForTests;
@@ -388,5 +422,3 @@ void UMerchantItemListWidget::RemoveElementsFrom_Implementation(int32 DynamicSta
 		ItemListView->RemoveItem(AllItems[i]);
 	}
 }
-
-

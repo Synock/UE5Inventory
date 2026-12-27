@@ -197,6 +197,12 @@ public:
 	// Merchant RPCs
 	//==================================================================================================================
 
+	DECLARE_MULTICAST_DELEGATE_OneParam(FMerchantRequestProcessed, bool);
+	FMerchantRequestProcessed OnMerchantRequestProcessed;
+
+	UFUNCTION(Client, Reliable, Category = "Inventory|Merchant")
+	void Client_MerchantRequestProcessed(bool bCompleted);
+
 	UFUNCTION(Server, Reliable, Category = "Inventory|Merchant")
 	void Server_MerchantTrade(AActor* InputMerchantActor);
 
@@ -329,9 +335,9 @@ protected:
 	// -- Merchant --
 	virtual void HandleMerchantTrade(AActor* InputMerchantActor);
 	virtual void HandleStopMerchantTrade();
-	virtual void HandlePlayerBuyFromMerchant(int32 ItemId, const FCoinValue& Price);
-	virtual void HandlePlayerSellToMerchant(EBagSlot OutSlot, int32 ItemId, int32 TopLeft, const FCoinValue& Price);
-	virtual void HandlePlayerSellEquippedItemToMerchant(EEquipmentSlot Slot, int32 ExpectedItemId);
+	virtual bool HandlePlayerBuyFromMerchant(int32 ItemId, const FCoinValue& Price);
+	virtual bool HandlePlayerSellToMerchant(EBagSlot OutSlot, int32 ItemId, int32 TopLeft, const FCoinValue& Price);
+	virtual bool HandlePlayerSellEquippedItemToMerchant(EEquipmentSlot Slot, int32 ExpectedItemId);
 
 	// -- Repair --
 	virtual void HandleRepairTrade(AActor* InputRepairerActor);

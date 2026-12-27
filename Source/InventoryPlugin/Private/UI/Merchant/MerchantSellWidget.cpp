@@ -3,7 +3,11 @@
 #include "InventoryUtilities.h"
 #include "Interfaces/InventoryPlayerInterface.h"
 #include "Components/MerchantComponent.h"
-#include "TimerManager.h"
+#include "Components/EquipmentComponent.h"
+#include "Components/InventoryComponent.h"
+#include "Components/InventoryNetComponent.h"
+#include "Interfaces/EquipmentInterface.h"
+#include "Items/InventoryItemEquipable.h"
 #include "Items/InventoryItemBase.h"
 #include "UI/EquipmentSlotWidget.h"
 #include "UI/ItemWidget.h"
@@ -90,7 +94,7 @@ bool UMerchantSellWidget::MerchantCanSell(int32 ItemID) const
 
 bool UMerchantSellWidget::CanMerchantAcceptItem(const UInventoryItemBase* Item) const
 {
-	if (!MerchantActor)
+	if (!MerchantActor || !Item)
 		return false;
 
 	FText Reason;
@@ -120,92 +124,163 @@ FCoinValue UMerchantSellWidget::GetCorrectPrice(float FloatValue) const
 
 //----------------------------------------------------------------------------------------------------------------------
 
+bool UMerchantSellWidget::HasSaleSource(IInventoryPlayerInterface* Player) const
+{
+	if (!Player || SelectedItemId <= 0)
+		return false;
+
+	if (MerchantBuyOriginEquipmentSlot != EEquipmentSlot::Unknown)
+	{
+		const IEquipmentInterface* Equipment = Player->GetEquipmentForInventory();
+		if (!Equipment || MerchantBuyOriginEquipmentSlot >= EEquipmentSlot::Last)
+			return false;
+
+		const UInventoryItemEquipable* Item = Equipment->GetEquippedItem(MerchantBuyOriginEquipmentSlot);
+		return Item && Item->ItemID == SelectedItemId;
+	}
+
+	return MerchantBuyOriginSlot > EBagSlot::Unknown && MerchantBuyOriginSlot < EBagSlot::LastValidBag &&
+		MerchantBuyOriginTopLeft >= 0 && Player->GetInventoryComponentConst() &&
+		Player->PlayerGetItem(MerchantBuyOriginTopLeft, MerchantBuyOriginSlot) == SelectedItemId;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+bool UMerchantSellWidget::CanSubmitTransaction(bool bNotify)
+{
+	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+	if (!Player || !Player->GetInventoryNetComponent() || !Player->GetInventoryComponentConst() ||
+		!Player->GetCoinComponentConst() || !IsValid(MerchantActor.GetObject()) || !MerchantActor || SelectedItemId <= 0)
+		return false;
+
+	const bool bPurchase = MerchantMode == EMerchantWindowMode::Sell;
+	const FCoinValue Price = GetSelectedItemPrice();
+	FText Reason;
+	if (bTransactionPending)
+		Reason = NSLOCTEXT("Merchant", "Pending", "Trading…");
+	else if (bPurchase && !MerchantCanSell(SelectedItemId))
+		Reason = NSLOCTEXT("Merchant", "SoldOut", "This item is sold out.");
+	else if (!bPurchase && !HasSaleSource(Player))
+		Reason = NSLOCTEXT("Merchant", "Unavailable", "This item is no longer available.");
+	else if (!bPurchase && !CanMerchantAcceptItem(UInventoryUtilities::GetItemFromID(SelectedItemId, GetWorld())))
+		Reason = NSLOCTEXT("Merchant", "Refused", "The merchant will not buy this item.");
+	else if (!Price.IsNonNegative() || Price.IsEmpty())
+		Reason = NSLOCTEXT("Merchant", "NoValue", "This item has no trade value.");
+	else if (bPurchase && !Player->PlayerCanPayAmount(Price))
+	{
+		Reason = NSLOCTEXT("Merchant", "Funds", "You cannot afford this item.");
+		if (bNotify)
+			OnNotEnoughPlayerMoney();
+	}
+	else if (bPurchase && !Player->PlayerCanPutItemSomewhere(SelectedItemId))
+	{
+		Reason = NSLOCTEXT("Merchant", "Space", "Your bags are full.");
+		if (bNotify)
+			OnNotEnoughPlayerSpace();
+	}
+	else if (!bPurchase && !MerchantActor->CanPayAmount(Price))
+	{
+		Reason = NSLOCTEXT("Merchant", "MerchantFunds", "The merchant cannot afford this item.");
+		if (bNotify)
+			OnNotEnoughMerchantMoney();
+	}
+	else if (!bPurchase && MerchantBuyOriginEquipmentSlot != EEquipmentSlot::Unknown &&
+		!Player->GetInventoryNetComponent()->CanRemoveEquippedItem(MerchantBuyOriginEquipmentSlot, SelectedItemId))
+	{
+		Reason = NSLOCTEXT("Merchant", "Equipped", "Empty or release this item before selling it.");
+	}
+
+	if (TransactionFeedback)
+		TransactionFeedback->SetText(Reason);
+
+	return Reason.IsEmpty();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UMerchantSellWidget::HandleBuyClick()
 {
-	IInventoryPlayerInterface* PC = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
-
-	if (!PC || !MerchantActor || SelectedItemId <= 0)
+	if (MerchantMode != EMerchantWindowMode::Sell || !CanSubmitTransaction(true))
 		return;
 
-	if (!PC->PlayerCanPutItemSomewhere(SelectedItemId))
-	{
-		OnNotEnoughPlayerSpace();
-		return;
-	}
-
-	const FCoinValue TransactionValue = GetSelectedItemPrice();
-	if (TransactionValue.IsEmpty())
-		return;
-
-	if (!PC->PlayerCanPayAmount(TransactionValue))
-	{
-		OnNotEnoughPlayerMoney();
-		return;
-	}
-
-	OnTransactionSubmitted.Broadcast();
-	PC->PlayerBuyFromMerchant(SelectedItemId, TransactionValue);
-
-	if (BuySellButton)
-	{
-		BuySellButton->SetIsEnabled(false);
-	}
-
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().SetTimer(TransactionRefreshTimer, this, &UMerchantSellWidget::Refresh, 0.25f, false);
-	}
+	IInventoryPlayerInterface* Player = CastChecked<IInventoryPlayerInterface>(GetOwningPlayer());
+	bTransactionPending = true;
+	bSubmittedSale = false;
+	Player->GetInventoryNetComponent()->OnMerchantRequestProcessed.AddUObject(this, &UMerchantSellWidget::OnTransactionProcessed);
+	UpdateItemPreview();
+	Player->PlayerBuyFromMerchant(SelectedItemId, GetSelectedItemPrice());
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void UMerchantSellWidget::HandleSellClick()
 {
-	IInventoryPlayerInterface* PC = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
-	const bool bHasBagOrigin = MerchantBuyOriginSlot != EBagSlot::Unknown && MerchantBuyOriginTopLeft >= 0;
-	const bool bHasEquipmentOrigin = MerchantBuyOriginEquipmentSlot > EEquipmentSlot::Unknown &&
-		MerchantBuyOriginEquipmentSlot < EEquipmentSlot::Last;
-
-	if (!PC || !MerchantActor || SelectedItemId <= 0 || bHasBagOrigin == bHasEquipmentOrigin)
+	if (MerchantMode != EMerchantWindowMode::Buy || !CanSubmitTransaction(true))
 		return;
 
-	const FCoinValue TransactionValue = GetSelectedItemPrice();
-	if (TransactionValue.IsEmpty())
-		return;
-
-	if (!MerchantActor->CanPayAmount(TransactionValue))
-	{
-		OnNotEnoughMerchantMoney();
-		return;
-	}
-
-	OnTransactionSubmitted.Broadcast();
-
-	if (bHasEquipmentOrigin)
-	{
-		PC->PlayerSellEquippedItemToMerchant(MerchantBuyOriginEquipmentSlot, SelectedItemId);
-	}
+	IInventoryPlayerInterface* Player = CastChecked<IInventoryPlayerInterface>(GetOwningPlayer());
+	bTransactionPending = true;
+	bSubmittedSale = true;
+	Player->GetInventoryNetComponent()->OnMerchantRequestProcessed.AddUObject(this, &UMerchantSellWidget::OnTransactionProcessed);
+	UpdateItemPreview();
+	if (MerchantBuyOriginEquipmentSlot != EEquipmentSlot::Unknown)
+		Player->PlayerSellEquippedItemToMerchant(MerchantBuyOriginEquipmentSlot, SelectedItemId);
 	else
+		Player->PlayerSellToMerchant(MerchantBuyOriginSlot, SelectedItemId, MerchantBuyOriginTopLeft, GetSelectedItemPrice());
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantSellWidget::OnTransactionProcessed(bool bCompleted)
+{
+	if (!bTransactionPending)
+		return;
+
+	if (IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
 	{
-		PC->PlayerSellToMerchant(MerchantBuyOriginSlot, SelectedItemId, MerchantBuyOriginTopLeft, TransactionValue);
+		if (UInventoryNetComponent* Net = Player->GetInventoryNetComponent())
+			Net->OnMerchantRequestProcessed.RemoveAll(this);
+	}
+	bTransactionPending = false;
+	if (bCompleted)
+	{
+		if (bSubmittedSale)
+			ResetSellData();
+
+		OnTransactionSubmitted.Broadcast();
 	}
 
-	MerchantBuyOriginSlot = EBagSlot::Unknown;
-	MerchantBuyOriginTopLeft = -1;
-	MerchantBuyOriginEquipmentSlot = EEquipmentSlot::Unknown;
-	SelectedItemId = 0;
+	RefreshTransaction();
+	if (!bCompleted && TransactionFeedback && TransactionFeedback->GetText().IsEmpty())
+		TransactionFeedback->SetText(NSLOCTEXT("Merchant", "Changed", "Trade declined. Check the item and price."));
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantSellWidget::SetTransactionLabels(UTextBlock* Caption, UTextBlock* Feedback)
+{
+	QuoteCaption = Caption;
+	TransactionFeedback = Feedback;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UMerchantSellWidget::RefreshTransaction()
+{
+	if (SelectedItemId <= 0)
+		return;
+
+	// Stock changes do not invalidate a player-owned item in a bag or equipment slot.
+	const bool bAvailable = MerchantMode == EMerchantWindowMode::Sell
+		? MerchantCanSell(SelectedItemId)
+		: HasSaleSource(Cast<IInventoryPlayerInterface>(GetOwningPlayer()));
+	if (!bAvailable)
+	{
+		ResetSellData();
+		return;
+	}
 
 	UpdateItemPreview();
-
-	if (BuySellButton)
-	{
-		BuySellButton->SetIsEnabled(false);
-	}
-
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().SetTimer(TransactionRefreshTimer, this, &UMerchantSellWidget::Refresh, 0.25f, false);
-	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -235,30 +310,31 @@ void UMerchantSellWidget::UpdateItemPreview()
 		ItemIconPreview->SetBrushFromTexture(Image);
 		ItemIconPreview->SetVisibility(ESlateVisibility::Visible);
 	}
+	else
+	{
+		ItemIconPreview->SetVisibility(ESlateVisibility::Hidden);
+	}
 
 	// Update name
 	if (ItemName)
 	{
-		ItemName->SetText(FText::FromString(LocalBareItem->Name));
+		const FText FullName = FText::FromString(LocalBareItem->Name);
+		ItemName->SetText(FullName);
+		ItemName->SetToolTipText(FullName);
 		ItemName->SetVisibility(ESlateVisibility::Visible);
 	}
 
 	// Update price
 	UpdatePricePreview();
 
-	// Update button - disable if worthless OR if merchant won't accept item type
-	if (BuySellButton)
+	if (QuoteCaption)
 	{
-		bool bCanSell = !IsWorthless();
-
-		// In Buy mode (player selling to merchant), also check if merchant accepts this item type
-		if (MerchantMode == EMerchantWindowMode::Buy && bCanSell)
-		{
-			bCanSell = CanMerchantAcceptItem(LocalBareItem);
-		}
-
-		BuySellButton->SetIsEnabled(bCanSell);
+		QuoteCaption->SetText(MerchantMode == EMerchantWindowMode::Sell
+			? NSLOCTEXT("Merchant", "Pay", "You pay") : NSLOCTEXT("Merchant", "Receive", "You receive"));
 	}
+
+	if (BuySellButton)
+		BuySellButton->SetIsEnabled(CanSubmitTransaction(false));
 
 	if (BuySellButtonText)
 	{
@@ -272,6 +348,11 @@ void UMerchantSellWidget::UpdateItemPreview()
 
 void UMerchantSellWidget::HideItemPreview()
 {
+	if (QuoteCaption)
+		QuoteCaption->SetText(FText::GetEmpty());
+	if (TransactionFeedback)
+		TransactionFeedback->SetText(FText::GetEmpty());
+
 	if (ItemIconPreview)
 	{
 		ItemIconPreview->SetVisibility(ESlateVisibility::Hidden);
@@ -394,26 +475,6 @@ FCoinValue UMerchantSellWidget::GetSelectedItemPrice() const
 
 //----------------------------------------------------------------------------------------------------------------------
 
-bool UMerchantSellWidget::IsWorthless()
-{
-	const FCoinValue CurrentValue = GetSelectedItemPrice();
-	if (CurrentValue.CopperPieces != 0)
-		return false;
-
-	if (CurrentValue.SilverPieces != 0)
-		return false;
-
-	if (CurrentValue.GoldPieces != 0)
-		return false;
-
-	if (CurrentValue.PlatinumPieces != 0)
-		return false;
-
-	return true;
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-
 void UMerchantSellWidget::StopTrading()
 {
 	if (IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
@@ -475,7 +536,20 @@ void UMerchantSellWidget::InitMerchantData(AActor* InputMerchantActor)
 	}
 
 	MerchantActor->GetMerchantDispatcher().AddUniqueDynamic(this, &UMerchantSellWidget::Refresh);
-	MerchantActor->GetCoinComponent()->PurseDispatcher.AddUniqueDynamic(this, &UMerchantSellWidget::Refresh);
+	MerchantActor->GetCoinComponent()->PurseDispatcher.AddUniqueDynamic(this, &UMerchantSellWidget::RefreshTransaction);
+
+	if (IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
+	{
+		if (UCoinComponent* Coins = Player->GetCoinComponent())
+			Coins->PurseDispatcher.AddUniqueDynamic(this, &UMerchantSellWidget::RefreshTransaction);
+		if (UInventoryComponent* Inventory = Player->GetInventoryComponent())
+			Inventory->FullInventoryDispatcher.AddUniqueDynamic(this, &UMerchantSellWidget::RefreshTransaction);
+		if (IEquipmentInterface* Equipment = Player->GetEquipmentForInventory())
+		{
+			if (UEquipmentComponent* Slots = Equipment->GetEquipmentComponent())
+				Slots->EquipmentDispatcher.AddUniqueDynamic(this, &UMerchantSellWidget::RefreshTransaction);
+		}
+	}
 
 	// Bind to item list selection changes
 	if (ItemList)
@@ -507,16 +581,27 @@ void UMerchantSellWidget::InitMerchantData(AActor* InputMerchantActor)
 
 void UMerchantSellWidget::DeInitMerchantData()
 {
-	if (UWorld* World = GetWorld())
+	bTransactionPending = false;
+	if (IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
 	{
-		World->GetTimerManager().ClearTimer(TransactionRefreshTimer);
+		if (UCoinComponent* Coins = Player->GetCoinComponent())
+			Coins->PurseDispatcher.RemoveDynamic(this, &UMerchantSellWidget::RefreshTransaction);
+		if (UInventoryComponent* Inventory = Player->GetInventoryComponent())
+			Inventory->FullInventoryDispatcher.RemoveDynamic(this, &UMerchantSellWidget::RefreshTransaction);
+		if (UInventoryNetComponent* Net = Player->GetInventoryNetComponent())
+			Net->OnMerchantRequestProcessed.RemoveAll(this);
+		if (IEquipmentInterface* Equipment = Player->GetEquipmentForInventory())
+		{
+			if (UEquipmentComponent* Slots = Equipment->GetEquipmentComponent())
+				Slots->EquipmentDispatcher.RemoveDynamic(this, &UMerchantSellWidget::RefreshTransaction);
+		}
 	}
 
 	if (MerchantActor)
 	{
 		MerchantActor->GetMerchantDispatcher().RemoveDynamic(this, &UMerchantSellWidget::Refresh);
 		if (UCoinComponent* CoinComponent = MerchantActor->GetCoinComponent())
-			CoinComponent->PurseDispatcher.RemoveDynamic(this, &UMerchantSellWidget::Refresh);
+			CoinComponent->PurseDispatcher.RemoveDynamic(this, &UMerchantSellWidget::RefreshTransaction);
 
 		MerchantActor = nullptr;
 	}
@@ -558,7 +643,6 @@ void UMerchantSellWidget::Refresh()
 	if (MerchantPurse)
 		MerchantPurse->Refresh();
 
-
 	const int32 MerchantSelectionToRestore = MerchantMode == EMerchantWindowMode::Sell
 		? SelectedItemId
 		: 0;
@@ -566,11 +650,10 @@ void UMerchantSellWidget::Refresh()
 	if (ItemList)
 	{
 		TGuardValue<bool> RefreshGuard(bRefreshingItemList, true);
-		// Blueprint lists can replace ClearList entirely. Preserve hover identity across the whole rebuild.
-		ItemList->BeginStockRefresh();
-		ItemList->ClearList();
-		InitListFromStatic(ItemList);
-		InitListFromDynamic(ItemList);
+		TArray<FMerchantItemDataStruct> Stock = GetStaticDataDisplayable();
+		DynamicStartID = Stock.Num();
+		Stock.Append(GetDynamicDataDisplayable());
+		ItemList->RefreshStock(Stock);
 
 		if (MerchantCanSell(MerchantSelectionToRestore))
 		{
@@ -578,24 +661,14 @@ void UMerchantSellWidget::Refresh()
 		}
 	}
 
-	if (MerchantCanSell(SelectedItemId))
-	{
-		if (BuySellButton)
-		{
-			BuySellButton->SetIsEnabled(true);
-		}
-	}
-	else
-	{
-		SelectedItemId = 0;
-		UpdateItemPreview();
-	}
+	RefreshTransaction();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void UMerchantSellWidget::ResetSellData()
 {
+	LastQuotedMerchantItemId = INDEX_NONE;
 	SelectedItemId = 0;
 	MerchantBuyOriginSlot = EBagSlot::Unknown;
 	MerchantBuyOriginTopLeft = -1;
@@ -632,7 +705,8 @@ void UMerchantSellWidget::AssignEquippedSellData(int32 ItemID, EEquipmentSlot Or
 
 void UMerchantSellWidget::PresentPlayerItemForSale()
 {
-
+	// A reply to an earlier transaction must not clear a newly selected source.
+	bSubmittedSale = false;
 	UpdateItemPreview();
 
 	if (ItemList)
@@ -679,6 +753,7 @@ void UMerchantSellWidget::OnItemListSelectionChanged(int32 ItemID)
 	const bool bRepeatedMerchantSelection = MerchantMode == EMerchantWindowMode::Sell &&
 		SelectedItemId == ItemID && LastQuotedMerchantItemId == ItemID;
 
+	bSubmittedSale = false;
 	// Reset buy-specific data
 	MerchantBuyOriginSlot = EBagSlot::Unknown;
 	MerchantBuyOriginTopLeft = -1;
@@ -800,4 +875,3 @@ void UMerchantSellWidget::RefreshMerchantWindow_Implementation()
 {
 	Refresh();
 }
-

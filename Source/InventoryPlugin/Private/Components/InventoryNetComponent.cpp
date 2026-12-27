@@ -443,7 +443,8 @@ void UInventoryNetComponent::Server_StopMerchantTrade_Implementation()
 
 void UInventoryNetComponent::Server_PlayerBuyFromMerchant_Implementation(int32 ItemId, const FCoinValue& Price)
 {
-	HandlePlayerBuyFromMerchant(ItemId, Price);
+	const bool bCompleted = HandlePlayerBuyFromMerchant(ItemId, Price);
+	Client_MerchantRequestProcessed(bCompleted);
 }
 
 bool UInventoryNetComponent::Server_PlayerBuyFromMerchant_Validate(int32 ItemId, const FCoinValue& Price)
@@ -454,7 +455,8 @@ bool UInventoryNetComponent::Server_PlayerBuyFromMerchant_Validate(int32 ItemId,
 void UInventoryNetComponent::Server_PlayerSellToMerchant_Implementation(EBagSlot OutSlot, int32 ItemId, int32 TopLeft,
                                                                          const FCoinValue& Price)
 {
-	HandlePlayerSellToMerchant(OutSlot, ItemId, TopLeft, Price);
+	const bool bCompleted = HandlePlayerSellToMerchant(OutSlot, ItemId, TopLeft, Price);
+	Client_MerchantRequestProcessed(bCompleted);
 }
 
 bool UInventoryNetComponent::Server_PlayerSellToMerchant_Validate(EBagSlot OutSlot, int32 ItemId, int32 TopLeft,
@@ -466,7 +468,8 @@ bool UInventoryNetComponent::Server_PlayerSellToMerchant_Validate(EBagSlot OutSl
 void UInventoryNetComponent::Server_PlayerSellEquippedItemToMerchant_Implementation(EEquipmentSlot Slot,
 	int32 ExpectedItemId)
 {
-	HandlePlayerSellEquippedItemToMerchant(Slot, ExpectedItemId);
+	const bool bCompleted = HandlePlayerSellEquippedItemToMerchant(Slot, ExpectedItemId);
+	Client_MerchantRequestProcessed(bCompleted);
 }
 
 bool UInventoryNetComponent::Server_PlayerSellEquippedItemToMerchant_Validate(EEquipmentSlot Slot,
@@ -474,6 +477,15 @@ bool UInventoryNetComponent::Server_PlayerSellEquippedItemToMerchant_Validate(EE
 {
 	return ValidatePlayerSellEquippedItemToMerchant(Slot, ExpectedItemId);
 }
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryNetComponent::Client_MerchantRequestProcessed_Implementation(bool bCompleted)
+{
+	OnMerchantRequestProcessed.Broadcast(bCompleted);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 
 // --- Repair ---
 
@@ -1033,78 +1045,92 @@ void UInventoryNetComponent::HandleStopMerchantTrade()
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UInventoryNetComponent::HandlePlayerBuyFromMerchant(int32 ItemId, const FCoinValue& Price)
+bool UInventoryNetComponent::HandlePlayerBuyFromMerchant(int32 ItemId, const FCoinValue& Price)
 {
-	if (!PlayerInterface || !MerchantActor)
-		return;
-
 	IMerchantInterface* Merchant = Cast<IMerchantInterface>(MerchantActor);
-	if (!Merchant || !Merchant->HasItem(ItemId))
-		return;
+	if (!PlayerInterface || !PlayerInterface->GetInventoryComponent() || !Merchant || !Merchant->HasItem(ItemId) ||
+		!UInventoryUtilities::GetItemFromID(ItemId, GetWorld()))
+		return false;
 
+	UCoinComponent* Coins = PlayerInterface->GetCoinComponent();
 	const FCoinValue ServerPrice = Merchant->GetItemPriceSell(ItemId);
-	if (!Price.IsNonNegative() || !PlayerInterface->PlayerCanPayAmount(ServerPrice))
-		return;
+	if (!Coins || !Price.IsNonNegative() || !ServerPrice.IsNonNegative() || ServerPrice.IsEmpty() ||
+		!PlayerInterface->PlayerCanPayAmount(ServerPrice))
+		return false;
 
-	// Deduct coins
-	PlayerInterface->GetCoinComponent()->PayAndAdjust(ServerPrice);
+	EEquipmentSlot Slot = EEquipmentSlot::Unknown;
+	EBagSlot Bag = EBagSlot::Unknown;
+	int32 TopLeft = INDEX_NONE;
+	if (!PlayerInterface->PlayerTryAutoLootFunction(ItemId, Slot, TopLeft, Bag))
+		return false;
 
-	// Remove from merchant
-	Merchant->RemoveItemAmountIfNeeded(ItemId);
-
-	// Add to player
-	EEquipmentSlot TriedSlot = EEquipmentSlot::Unknown;
-	EBagSlot TriedBag = EBagSlot::Unknown;
-	int32 InTopLeft = -1;
-
-	if (PlayerInterface->PlayerTryAutoLootFunction(ItemId, TriedSlot, InTopLeft, TriedBag))
+	// Both placement operations can fail without a return value. Verify delivery before charging.
+	if (Slot != EEquipmentSlot::Unknown)
 	{
 		IEquipmentInterface* Equipment = GetEquipmentInterface();
-		if (TriedSlot != EEquipmentSlot::Unknown && Equipment)
-		{
-			Equipment->EquipItem(TriedSlot, ItemId);
-		}
-		else if (TriedBag != EBagSlot::Unknown)
-		{
-			PlayerInterface->PlayerAddItem(InTopLeft, TriedBag, ItemId);
-		}
+		if (!Equipment || Equipment->GetEquippedItem(Slot))
+			return false;
+
+		Equipment->EquipItem(Slot, ItemId);
+		const UInventoryItemEquipable* Equipped = Equipment->GetEquippedItem(Slot);
+		if (!Equipped || Equipped->ItemID != ItemId)
+			return false;
+	}
+	else
+	{
+		if (Bag <= EBagSlot::Unknown || Bag >= EBagSlot::LastValidBag || TopLeft < 0 ||
+			PlayerInterface->GetInventoryComponent()->GetItemAtIndex(Bag, TopLeft) > 0)
+			return false;
+
+		PlayerInterface->PlayerAddItem(TopLeft, Bag, ItemId);
+		if (PlayerInterface->GetInventoryComponent()->GetItemAtIndex(Bag, TopLeft) != ItemId)
+			return false;
 	}
 
-	// Pay merchant
+	Coins->PayAndAdjust(ServerPrice);
+	Merchant->RemoveItemAmountIfNeeded(ItemId);
 	Merchant->ReceiveCoin(ServerPrice);
+	return true;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UInventoryNetComponent::HandlePlayerSellToMerchant(EBagSlot OutSlot, int32 ItemId, int32 TopLeft,
-                                                         const FCoinValue& Price)
+bool UInventoryNetComponent::HandlePlayerSellToMerchant(EBagSlot OutSlot, int32 ItemId, int32 TopLeft,
+	const FCoinValue& Price)
 {
-	if (!PlayerInterface || !MerchantActor)
-		return;
-
-	if (PlayerInterface->PlayerGetItem(TopLeft, OutSlot) != ItemId)
-		return;
+	if (!PlayerInterface || OutSlot <= EBagSlot::Unknown || OutSlot >= EBagSlot::LastValidBag ||
+		ItemId <= 0 || TopLeft < 0 || !PlayerInterface->GetInventoryComponent() ||
+		PlayerInterface->PlayerGetItem(TopLeft, OutSlot) != ItemId)
+		return false;
 
 	IMerchantInterface* Merchant = Cast<IMerchantInterface>(MerchantActor);
-	if (!Merchant)
-		return;
+	UCoinComponent* Coins = PlayerInterface->GetCoinComponent();
+	const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(ItemId, GetWorld());
+	FText Reason;
+	if (!Merchant || !Coins || !Item || !Merchant->CanAcceptItemType(Item, Reason))
+		return false;
 
 	const FCoinValue ServerPrice = Merchant->GetItemPriceBuy(ItemId);
-	if (!Price.IsNonNegative() || !Merchant->CanPayAmount(ServerPrice))
-		return;
+	if (!Price.IsNonNegative() || !ServerPrice.IsNonNegative() || ServerPrice.IsEmpty() ||
+		!Merchant->CanPayAmount(ServerPrice))
+		return false;
 
 	PlayerInterface->PlayerRemoveItem(TopLeft, OutSlot);
+	if (PlayerInterface->GetInventoryComponent()->GetItemAtIndex(OutSlot, TopLeft) == ItemId)
+		return false;
+
 	Merchant->PayCoin(ServerPrice);
 	Merchant->AddDynamicItem(ItemId);
-	PlayerInterface->GetCoinComponent()->AddCoins(ServerPrice);
+	Coins->AddCoins(ServerPrice);
+	return true;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UInventoryNetComponent::HandlePlayerSellEquippedItemToMerchant(EEquipmentSlot Slot, int32 ExpectedItemId)
+bool UInventoryNetComponent::HandlePlayerSellEquippedItemToMerchant(EEquipmentSlot Slot, int32 ExpectedItemId)
 {
 	if (!PlayerInterface || !MerchantActor || !CanRemoveEquippedItem(Slot, ExpectedItemId))
-		return;
+		return false;
 
 	IEquipmentInterface* Equipment = GetEquipmentInterface();
 	IMerchantInterface* Merchant = Cast<IMerchantInterface>(MerchantActor);
@@ -1112,19 +1138,20 @@ void UInventoryNetComponent::HandlePlayerSellEquippedItemToMerchant(EEquipmentSl
 	const UInventoryItemEquipable* Item = Equipment ? Equipment->GetEquippedItem(Slot) : nullptr;
 	FText RefusalReason;
 	if (!Equipment || !Merchant || !PlayerCoins || !Item || !Merchant->CanAcceptItemType(Item, RefusalReason))
-		return;
+		return false;
 
 	const FCoinValue ServerPrice = Merchant->GetItemPriceBuy(ExpectedItemId);
 	if (!ServerPrice.IsNonNegative() || ServerPrice.IsEmpty() || !Merchant->CanPayAmount(ServerPrice))
-		return;
+		return false;
 
 	Equipment->UnequipItem(Slot);
 	if (Equipment->GetEquippedItem(Slot) != nullptr)
-		return;
+		return false;
 
 	Merchant->PayCoin(ServerPrice);
 	Merchant->AddDynamicItem(ExpectedItemId);
 	PlayerCoins->AddCoins(ServerPrice);
+	return true;
 }
 
 //----------------------------------------------------------------------------------------------------------------------

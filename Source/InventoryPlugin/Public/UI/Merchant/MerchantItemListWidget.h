@@ -70,6 +70,7 @@ protected:
 
 public:
 	void BeginStockRefresh();
+	void RefreshStock(const TArray<FMerchantItemDataStruct>& Stock);
 	void ResetHover();
 
 	/**

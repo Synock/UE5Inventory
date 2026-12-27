@@ -9,6 +9,7 @@
 #include "Interfaces/EquipmentInterface.h"
 #include "Components/EquipmentComponent.h"
 #include "Components/InventoryComponent.h"
+#include "Components/TradeComponent.h"
 #include "Items/Interfaces/InventoryItemBagInterface.h"
 #include "Items/Interfaces/InventoryItemBookInterface.h"
 #include "Items/InventoryItemEquipable.h"
@@ -1274,4 +1275,3 @@ void IInventoryHUDInterface::DisplayItemDescriptionWithDurabilityFromSource(cons
 	IInventoryItemDescriptionWidgetInterface::Execute_InitDescriptionWithDurability(Widget, Item, Durability, MaxDurability);
 	PositionWindowAtViewportPoint(Widget, CursorPosition);
 }
-

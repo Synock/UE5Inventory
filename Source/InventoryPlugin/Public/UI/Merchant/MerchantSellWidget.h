@@ -2,7 +2,6 @@
 
 #include <CoreMinimal.h>
 #include <Blueprint/UserWidget.h>
-#include <TimerManager.h>
 
 #include "MerchantItemListWidget.h"
 #include "MerchantItemWidget.h"
@@ -16,6 +15,7 @@
 #include "MerchantSellWidget.generated.h"
 
 class UCoinDisplayWidget;
+class IInventoryPlayerInterface;
 class UItemBaseWidget;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMerchantTransactionSubmitted);
@@ -129,8 +129,14 @@ protected:
 	/** Last stock item for which a sale quote was emitted this merchant session. */
 	int32 LastQuotedMerchantItemId = INDEX_NONE;
 
-	/** Pending post-transaction refresh. Cleared when the merchant session closes. */
-	FTimerHandle TransactionRefreshTimer;
+	bool bTransactionPending = false;
+	bool bSubmittedSale = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> QuoteCaption;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> TransactionFeedback;
 
 #if WITH_AUTOMATION_WORKER
 	int32 RefreshCountForTests = 0;
@@ -206,7 +212,12 @@ protected:
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Merchant")
 	FCoinValue GetSelectedItemPrice() const;
 
-	bool IsWorthless();
+	bool HasSaleSource(IInventoryPlayerInterface* Player) const;
+	bool CanSubmitTransaction(bool bNotify);
+	void OnTransactionProcessed(bool bCompleted);
+
+	UFUNCTION()
+	void RefreshTransaction();
 
 	/** Clear transient transaction state and all merchant-facing UI. */
 	void ResetMerchantSessionState();
@@ -221,6 +232,7 @@ public:
 
 	UFUNCTION(BlueprintCallable, BlueprintCosmetic, Category = "Inventory|Merchant")
 	void InitMerchantData(AActor* InputMerchantActor);
+	void SetTransactionLabels(UTextBlock* Caption, UTextBlock* Feedback);
 
 	UFUNCTION(BlueprintCallable, BlueprintCosmetic, Category = "Inventory|Merchant")
 	void DeInitMerchantData();

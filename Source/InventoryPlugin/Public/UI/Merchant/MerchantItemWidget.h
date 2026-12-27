@@ -101,13 +101,6 @@ protected:
 	// Internal Functions
 	//------------------------------------------------------------------------------------------------------------------
 
-	/**
-	 * @brief Update all UI elements with the provided data
-	 * @param ItemData The merchant item data to display
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Merchant|Item")
-	void UpdateDisplay(const FMerchantItemDataStruct& ItemData);
-
 	void BeginRightClickHold(const FVector2D& ScreenPosition);
 	void CancelRightClickHold();
 	void ResetEntryState();
@@ -123,6 +116,13 @@ protected:
 	virtual void NativeDestruct() override;
 
 public:
+	/**
+	 * @brief Update all UI elements with the provided data
+	 * @param ItemData The merchant item data to display
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Merchant|Item")
+	void UpdateDisplay(const FMerchantItemDataStruct& ItemData);
+
 	bool IsOverItemIcon(const FVector2D& ScreenPosition) const;
 	virtual void NativeOnListItemObjectSet(UObject* ListItemObject) override;
 
