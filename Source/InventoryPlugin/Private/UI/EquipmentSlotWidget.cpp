@@ -125,9 +125,8 @@ bool UEquipmentSlotWidget::NativeOnDrop(const FGeometry& InGeometry, const FDrag
 		{
 			if (UInventoryNetComponent* Net = Player->GetInventoryNetComponent())
 			{
-				Net->Server_ClaimPendingDeliveryAt(DeliveryOperation->DeliveryId,
+				return Net->RequestPendingDelivery(DeliveryOperation->DeliveryId,
 					FInventoryDeliveryDestination::MakeEquipment(SlotID));
-				return true;
 			}
 		}
 		return false;

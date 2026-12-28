@@ -50,6 +50,7 @@ public:
 		bool bBroadcastPersistence = true);
 	void AddLoadedDelivery(const FPendingInventoryDelivery& Delivery);
 	void SortLoadedDeliveries();
+	TArray<FGuid> GetOrderedDeliveryIds() const;
 
 	const FPendingInventoryDelivery* FindDelivery(const FGuid& DeliveryId) const;
 

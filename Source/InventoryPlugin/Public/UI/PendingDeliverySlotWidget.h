@@ -28,6 +28,9 @@ protected:
 	virtual bool RightClickShortEffect_Implementation() override;
 
 private:
+	void CancelDeliveryInput();
+	FGuid PressedDeliveryId;
+
 	UPROPERTY(Transient)
 	FGuid DeliveryId;
 };

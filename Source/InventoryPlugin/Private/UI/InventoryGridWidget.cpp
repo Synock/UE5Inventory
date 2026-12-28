@@ -945,18 +945,16 @@ bool UInventoryGridWidget::NativeOnDrop(const FGeometry& InGeometry, const FDrag
 			Cast<UPendingDeliveryDragDropOperation>(InOperation))
 		{
 			const UInventoryItemBase* DeliveryItem = DeliveryOperation->Item;
-			const bool bCanPlace = DeliveryItem && IsValidGridIndex(DraggedItemTopLeftID) &&
-				IsRoomAvailable(DeliveryItem, DraggedItemTopLeftID);
-			if (bCanPlace)
-			{
-				if (IInventoryPlayerInterface* Player = GetInventoryPlayerInterface())
-					if (UInventoryNetComponent* Net = Player->GetInventoryNetComponent())
-						Net->Server_ClaimPendingDeliveryAt(DeliveryOperation->DeliveryId,
-							FInventoryDeliveryDestination::MakeBag(BagID, DraggedItemTopLeftID));
-			}
+			IInventoryPlayerInterface* Player = GetInventoryPlayerInterface();
+			UInventoryNetComponent* Net = Player ? Player->GetInventoryNetComponent() : nullptr;
+			const bool bRequested = Net && DeliveryItem && BagID > EBagSlot::Unknown && BagID < EBagSlot::LastValidBag &&
+				IsValidGridIndex(DraggedItemTopLeftID) && IsRoomAvailable(DeliveryItem, DraggedItemTopLeftID) &&
+				Net->RequestPendingDelivery(DeliveryOperation->DeliveryId,
+					FInventoryDeliveryDestination::MakeBag(BagID, DraggedItemTopLeftID));
+
 			DraggedItemTopLeftID = INDEX_NONE;
 			DrawDropLocation = false;
-			return bCanPlace;
+			return bRequested;
 		}
 		if (UItemWidget* Item = Cast<UItemWidget>(InOperation->Payload))
 		{
@@ -1142,7 +1140,7 @@ void UInventoryGridWidget::DrawBackground(FPaintContext& Context, const FVector2
 	const UPendingDeliveryDragDropOperation* DeliveryOperation = Cast<UPendingDeliveryDragDropOperation>(DragOp);
 	const UInventoryItemBase* Item = ItemWidget ? ItemWidget->GetReferencedItem() :
 		(DeliveryOperation ? DeliveryOperation->Item.Get() : nullptr);
-	if (!Item)
+	if (!Item || (DeliveryOperation && (BagID <= EBagSlot::Unknown || BagID >= EBagSlot::LastValidBag)))
 		return;
 
 	const float ColX = static_cast<float>(DraggedItemTopLeftID % Width) * TileSize;

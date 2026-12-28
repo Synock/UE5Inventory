@@ -656,6 +656,51 @@ void UInventoryNetComponent::Server_ReturnStagingItem_Implementation(FGuid Reser
 	AcknowledgeStagingUpdate();
 }
 
+bool UInventoryNetComponent::RequestPendingDelivery(FGuid DeliveryId, FInventoryDeliveryDestination Destination)
+{
+	if (bDeliveryClaimPending || !ValidateClaimPendingDelivery(DeliveryId) ||
+		!PlayerInterface->GetInventoryDeliveryComponent()->FindDelivery(DeliveryId))
+		return false;
+
+	const bool bAutomatic = Destination.Kind == EInventoryDeliveryDestinationKind::Automatic;
+	if (!bAutomatic && !ValidateClaimPendingDeliveryAt(DeliveryId, Destination))
+		return false;
+
+	bDeliveryClaimPending = true;
+	DeliveryClaimChanged.Broadcast(EDeliveryClaimStatus::Claiming, DeliveryId);
+	if (bAutomatic)
+		Server_ClaimPendingDelivery(DeliveryId);
+	else
+		Server_ClaimPendingDeliveryAt(DeliveryId, Destination);
+
+	return true;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryNetComponent::RequestAllPendingDeliveries()
+{
+	if (bDeliveryClaimPending || !PlayerInterface || !PlayerInterface->GetInventoryDeliveryComponent() ||
+		PlayerInterface->GetInventoryDeliveryComponent()->GetPendingDeliveryCount() == 0)
+		return;
+
+	bDeliveryClaimPending = true;
+	DeliveryClaimChanged.Broadcast(EDeliveryClaimStatus::Claiming, FGuid());
+	Server_ClaimAllPendingDeliveries();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryNetComponent::Client_DeliveryClaimStatus_Implementation(EDeliveryClaimStatus Status, FGuid DeliveryId)
+{
+	if (Status != EDeliveryClaimStatus::ReturnRequired)
+		bDeliveryClaimPending = false;
+
+	DeliveryClaimChanged.Broadcast(Status, DeliveryId);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UInventoryNetComponent::Server_ClaimPendingDelivery_Implementation(FGuid DeliveryId)
 {
 	HandleClaimPendingDelivery(DeliveryId);
@@ -1567,28 +1612,49 @@ void UInventoryNetComponent::HandleClaimPendingDelivery(FGuid DeliveryId)
 void UInventoryNetComponent::HandleClaimPendingDeliveryAt(FGuid DeliveryId,
 	FInventoryDeliveryDestination Destination)
 {
-	if (!PlayerInterface)
-		return;
-	if (UInventoryDeliveryComponent* DeliveryComponent = PlayerInterface->GetInventoryDeliveryComponent())
-		if (DeliveryComponent->ReserveDestination(DeliveryId, Destination))
-			DeliveryComponent->CommitClaim(DeliveryId, Destination);
+	UInventoryDeliveryComponent* Deliveries = PlayerInterface ? PlayerInterface->GetInventoryDeliveryComponent() : nullptr;
+	const bool bAutomatic = Destination.Kind == EInventoryDeliveryDestinationKind::Automatic;
+	EDeliveryClaimStatus Status = EDeliveryClaimStatus::Retry;
+	if (Deliveries && Deliveries->FindDelivery(DeliveryId))
+	{
+		if (!Deliveries->ReserveDestination(DeliveryId, Destination))
+			Status = bAutomatic ? EDeliveryClaimStatus::NoRoom : EDeliveryClaimStatus::InvalidDestination;
+		else if (Deliveries->CommitClaim(DeliveryId, Destination))
+			Status = EDeliveryClaimStatus::Complete;
+	}
+	Client_DeliveryClaimStatus(Status, DeliveryId);
 }
+
+//----------------------------------------------------------------------------------------------------------------------
 
 void UInventoryNetComponent::HandleClaimAllPendingDeliveries()
 {
-	if (!PlayerInterface)
+	UInventoryDeliveryComponent* Deliveries = PlayerInterface ? PlayerInterface->GetInventoryDeliveryComponent() : nullptr;
+	if (!Deliveries)
+	{
+		Client_DeliveryClaimStatus(EDeliveryClaimStatus::Retry, FGuid());
 		return;
-	UInventoryDeliveryComponent* DeliveryComponent = PlayerInterface->GetInventoryDeliveryComponent();
-	if (!DeliveryComponent)
-		return;
+	}
 
-	const TArray<FPendingInventoryDelivery> Snapshot = DeliveryComponent->GetPendingDeliveries();
-	for (const FPendingInventoryDelivery& Delivery : Snapshot)
+	FGuid FirstSkipped;
+	for (const FGuid& DeliveryId : Deliveries->GetOrderedDeliveryIds())
 	{
 		FInventoryDeliveryDestination Destination;
-		if (DeliveryComponent->ReserveDestination(Delivery.DeliveryId, Destination))
-			DeliveryComponent->CommitClaim(Delivery.DeliveryId, Destination);
+		if (!Deliveries->ReserveDestination(DeliveryId, Destination))
+		{
+			if (!FirstSkipped.IsValid())
+				FirstSkipped = DeliveryId;
+			continue;
+		}
+
+		if (!Deliveries->CommitClaim(DeliveryId, Destination))
+		{
+			Client_DeliveryClaimStatus(EDeliveryClaimStatus::Retry, DeliveryId);
+			return;
+		}
 	}
+	Client_DeliveryClaimStatus(FirstSkipped.IsValid() ? EDeliveryClaimStatus::NoRoom : EDeliveryClaimStatus::Complete,
+		FirstSkipped);
 }
 
 //----------------------------------------------------------------------------------------------------------------------

@@ -43,8 +43,23 @@ void UInventoryDeliveryComponent::BroadcastChanged()
 
 EInventoryDeliveryOutcome UInventoryDeliveryComponent::TryDeliverOrQueue(FInventoryDeliveryRequest Request)
 {
-	if (!GetOwner() || !GetOwner()->HasAuthority() || !PlayerInterface || Request.ItemID <= 0)
+	if (!GetOwner() || !GetOwner()->HasAuthority() || !PlayerInterface || Request.ItemID <= 0 ||
+		!FMath::IsFinite(Request.Durability) || Request.Durability < 0.f || Request.Durability > 100.f ||
+		Request.Reason > EInventoryDeliveryReason::EquipmentReturn)
 		return EInventoryDeliveryOutcome::Rejected;
+
+	// A retry must not place a second copy after space has opened up.
+	if (Request.DeliveryId.IsValid())
+	{
+		if (const FPendingInventoryDelivery* Existing = FindDelivery(Request.DeliveryId))
+		{
+			if (Existing->ItemID != Request.ItemID || Existing->Reason != Request.Reason ||
+				!FMath::IsNearlyEqual(Existing->Durability, Request.Durability))
+				return EInventoryDeliveryOutcome::Rejected;
+
+			return EInventoryDeliveryOutcome::Queued;
+		}
+	}
 
 	const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(Request.ItemID, GetWorld());
 	if (!Item)
@@ -54,39 +69,37 @@ EInventoryDeliveryOutcome UInventoryDeliveryComponent::TryDeliverOrQueue(FInvent
 	if (!Inventory)
 		return EInventoryDeliveryOutcome::Rejected;
 
-	if (Request.PreferredBag != EBagSlot::Unknown && Request.PreferredTopLeft >= 0 &&
-		Inventory->CanPlaceItemAt(Request.PreferredBag, Item, Request.PreferredTopLeft))
+	const auto PlaceInBag = [this, &Request](EBagSlot Bag, int32 TopLeft)
 	{
-		PlayerInterface->PlayerAddItemWithDurability(Request.PreferredTopLeft, Request.PreferredBag,
-			Request.ItemID, Request.Durability);
+		PlayerInterface->PlayerAddItemWithDurability(TopLeft, Bag, Request.ItemID, Request.Durability);
+		return PlayerInterface->PlayerGetItem(TopLeft, Bag) == Request.ItemID;
+	};
+
+	if (Request.PreferredBag > EBagSlot::Unknown && Request.PreferredBag < EBagSlot::LastValidBag &&
+		Request.PreferredTopLeft >= 0 && Inventory->CanPlaceItemAt(Request.PreferredBag, Item, Request.PreferredTopLeft) &&
+		PlaceInBag(Request.PreferredBag, Request.PreferredTopLeft))
 		return EInventoryDeliveryOutcome::Placed;
-	}
 
 	if (Request.bAllowAutoEquip)
 	{
+		IEquipmentInterface* Equipment = PlayerInterface->GetEquipmentForInventory();
 		EEquipmentSlot EquipmentSlot = EEquipmentSlot::Unknown;
-		if (PlayerInterface->PlayerTryAutoEquip(Request.ItemID, EquipmentSlot) && EquipmentSlot != EEquipmentSlot::Unknown)
+		if (Equipment && Equipment->GetEquipmentComponent() &&
+			PlayerInterface->PlayerTryAutoEquip(Request.ItemID, EquipmentSlot) && EquipmentSlot != EEquipmentSlot::Unknown)
 		{
-			if (IEquipmentInterface* Equipment = Cast<IEquipmentInterface>(PlayerInterface->GetInventoryOwningActor()))
-			{
-				Equipment->EquipItemWithDurability(EquipmentSlot, Request.ItemID, Request.Durability);
+			Equipment->EquipItemWithDurability(EquipmentSlot, Request.ItemID, Request.Durability);
+			if (Equipment->GetEquippedItem(EquipmentSlot) == Item)
 				return EInventoryDeliveryOutcome::Placed;
-			}
 		}
 	}
 
-	int32 TopLeft = -1;
-	const EBagSlot Bag = PlayerInterface->GetInventoryComponentConst()->FindSuitableSlot(Item, TopLeft);
-	if (Bag != EBagSlot::Unknown && TopLeft >= 0)
-	{
-		PlayerInterface->PlayerAddItemWithDurability(TopLeft, Bag, Request.ItemID, Request.Durability);
+	int32 TopLeft = INDEX_NONE;
+	const EBagSlot Bag = Inventory->FindSuitableSlot(Item, TopLeft);
+	if (Bag != EBagSlot::Unknown && TopLeft >= 0 && PlaceInBag(Bag, TopLeft))
 		return EInventoryDeliveryOutcome::Placed;
-	}
 
 	if (!Request.DeliveryId.IsValid())
 		Request.DeliveryId = FGuid::NewGuid();
-	else if (FindDelivery(Request.DeliveryId))
-		return EInventoryDeliveryOutcome::Queued;
 
 	FPendingInventoryDelivery Pending;
 	Pending.DeliveryId = Request.DeliveryId;
@@ -129,7 +142,7 @@ bool UInventoryDeliveryComponent::HasPendingDeliveryReason(EInventoryDeliveryRea
 bool UInventoryDeliveryComponent::ReserveBagDestination(const FGuid& DeliveryId, EBagSlot& OutBag, int32& OutTopLeft)
 {
 	const FPendingInventoryDelivery* Delivery = FindDelivery(DeliveryId);
-	if (!Delivery || !FindBagDestination(*Delivery, OutBag, OutTopLeft) || !PlayerInterface)
+	if (!GetOwner() || !GetOwner()->HasAuthority() || !Delivery || !FindBagDestination(*Delivery, OutBag, OutTopLeft))
 		return false;
 	const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(Delivery->ItemID, GetWorld());
 	UInventoryComponent* Inventory = PlayerInterface->GetInventoryComponent();
@@ -140,7 +153,7 @@ bool UInventoryDeliveryComponent::ReserveDestination(const FGuid& DeliveryId,
 	FInventoryDeliveryDestination& InOutDestination)
 {
 	const FPendingInventoryDelivery* Delivery = FindDelivery(DeliveryId);
-	if (!Delivery || !PlayerInterface)
+	if (!GetOwner() || !GetOwner()->HasAuthority() || !Delivery || !PlayerInterface)
 		return false;
 
 	const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(Delivery->ItemID, GetWorld());
@@ -150,13 +163,13 @@ bool UInventoryDeliveryComponent::ReserveDestination(const FGuid& DeliveryId,
 	if (InOutDestination.Kind == EInventoryDeliveryDestinationKind::Automatic)
 	{
 		EEquipmentSlot EquipmentSlot = EEquipmentSlot::Unknown;
-		if (PlayerInterface->PlayerTryAutoEquip(Delivery->ItemID, EquipmentSlot) &&
+		IEquipmentInterface* EquipmentInterface = PlayerInterface->GetEquipmentForInventory();
+		UEquipmentComponent* Equipment = EquipmentInterface ? EquipmentInterface->GetEquipmentComponent() : nullptr;
+		if (Equipment && PlayerInterface->PlayerTryAutoEquip(Delivery->ItemID, EquipmentSlot) &&
 			EquipmentSlot != EEquipmentSlot::Unknown)
 		{
 			const UInventoryItemEquipable* Equipable = Cast<UInventoryItemEquipable>(Item);
-			IEquipmentInterface* EquipmentInterface = PlayerInterface->GetEquipmentForInventory();
-			UEquipmentComponent* Equipment = EquipmentInterface ? EquipmentInterface->GetEquipmentComponent() : nullptr;
-			if (Equipment && Equipable && Equipment->ReservePendingDelivery(DeliveryId, Equipable, EquipmentSlot))
+			if (Equipable && Equipment->ReservePendingDelivery(DeliveryId, Equipable, EquipmentSlot))
 			{
 				InOutDestination = FInventoryDeliveryDestination::MakeEquipment(EquipmentSlot);
 				return true;
@@ -165,13 +178,12 @@ bool UInventoryDeliveryComponent::ReserveDestination(const FGuid& DeliveryId,
 
 		if (!FindBagDestination(*Delivery, InOutDestination.Bag, InOutDestination.TopLeft))
 			return false;
+
 		InOutDestination.Kind = EInventoryDeliveryDestinationKind::Bag;
-		UInventoryComponent* Inventory = PlayerInterface->GetInventoryComponent();
-		return Inventory && Inventory->ReserveItemFootprint(DeliveryId, InOutDestination.Bag, Item,
-			InOutDestination.TopLeft);
 	}
 
-	if (InOutDestination.Kind == EInventoryDeliveryDestinationKind::Bag)
+	if (InOutDestination.Kind == EInventoryDeliveryDestinationKind::Bag &&
+		InOutDestination.Bag > EBagSlot::Unknown && InOutDestination.Bag < EBagSlot::LastValidBag)
 	{
 		UInventoryComponent* Inventory = PlayerInterface->GetInventoryComponent();
 		return Inventory && Inventory->ReserveItemFootprint(DeliveryId, InOutDestination.Bag, Item,
@@ -218,7 +230,11 @@ bool UInventoryDeliveryComponent::FindBagDestination(const FPendingInventoryDeli
 	if (!Item)
 		return false;
 
-	OutBag = PlayerInterface->GetInventoryComponentConst()->FindSuitableSlot(Item, OutTopLeft);
+	const UInventoryComponent* Inventory = PlayerInterface->GetInventoryComponentConst();
+	if (!Inventory)
+		return false;
+
+	OutBag = Inventory->FindSuitableSlot(Item, OutTopLeft);
 	return OutBag != EBagSlot::Unknown && OutTopLeft >= 0;
 }
 
@@ -233,40 +249,33 @@ bool UInventoryDeliveryComponent::CommitClaim(const FGuid& DeliveryId,
 {
 	if (!GetOwner() || !GetOwner()->HasAuthority() || !PlayerInterface)
 		return false;
-	const auto FailCommit = [this, &DeliveryId]()
-	{
-		ReleaseDestination(DeliveryId);
-		return false;
-	};
+
+	// Commit runs on the game thread. Release even on a failed or redirected retry.
+	ReleaseDestination(DeliveryId);
 
 	const int32 Index = PendingDeliveries.Items.IndexOfByPredicate(
 		[&DeliveryId](const FPendingInventoryDelivery& Entry) { return Entry.DeliveryId == DeliveryId; });
 	if (Index == INDEX_NONE)
-		return FailCommit();
+		return false;
 
 	const FPendingInventoryDelivery Delivery = PendingDeliveries.Items[Index];
 	const UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(Delivery.ItemID, GetWorld());
 	if (!Item)
-		return FailCommit();
+		return false;
 
 	bool bCommitted = false;
 	if (Destination.Kind == EInventoryDeliveryDestinationKind::Bag &&
-		Destination.Bag != EBagSlot::Unknown && Destination.TopLeft >= 0)
+		Destination.Bag > EBagSlot::Unknown && Destination.Bag < EBagSlot::LastValidBag && Destination.TopLeft >= 0)
 	{
 		UInventoryComponent* Inventory = PlayerInterface->GetInventoryComponent();
 		if (!Inventory)
-			return FailCommit();
-		const bool bHadReservation = Inventory->HasItemFootprintReservation(DeliveryId);
-		if (bHadReservation)
-			Inventory->ReleaseItemFootprint(DeliveryId);
+			return false;
 		if (Inventory->CanPlaceItemAt(Destination.Bag, Item, Destination.TopLeft))
 		{
 			PlayerInterface->PlayerAddItemWithDurability(Destination.TopLeft, Destination.Bag,
 				Delivery.ItemID, Delivery.Durability);
 			bCommitted = PlayerInterface->PlayerGetItem(Destination.TopLeft, Destination.Bag) == Delivery.ItemID;
 		}
-		if (!bCommitted && bHadReservation)
-			Inventory->ReserveItemFootprint(DeliveryId, Destination.Bag, Item, Destination.TopLeft);
 	}
 	else if (Destination.Kind == EInventoryDeliveryDestinationKind::Equipment)
 	{
@@ -274,25 +283,20 @@ bool UInventoryDeliveryComponent::CommitClaim(const FGuid& DeliveryId,
 		IEquipmentInterface* EquipmentInterface = PlayerInterface->GetEquipmentForInventory();
 		UEquipmentComponent* Equipment = EquipmentInterface ? EquipmentInterface->GetEquipmentComponent() : nullptr;
 		if (!Equipment || !Equipable)
-			return FailCommit();
-		const bool bHadReservation = Equipment->HasPendingDeliveryReservation(DeliveryId);
-		if (bHadReservation)
-			Equipment->ReleasePendingDeliveryReservation(DeliveryId);
+			return false;
 		if (Equipment->CanEquipItemAt(Equipable, Destination.EquipmentSlot))
 		{
 			Equipment->EquipItemWithDurability(Equipable, Destination.EquipmentSlot, Delivery.Durability);
 			bCommitted = EquipmentInterface->GetEquippedItem(Destination.EquipmentSlot) == Equipable;
 		}
-		if (!bCommitted && bHadReservation)
-			Equipment->ReservePendingDelivery(DeliveryId, Equipable, Destination.EquipmentSlot);
 	}
 
 	if (!bCommitted)
-		return FailCommit();
+		return false;
 	PendingDeliveries.Items.RemoveAt(Index);
 	PendingDeliveries.MarkArrayDirty();
 	if (bBroadcastPersistence)
-		DeliveryClaimedServer.Broadcast(DeliveryId);
+		DeliveryClaimedServer.Broadcast(Delivery.DeliveryId);
 	BroadcastChanged();
 	return true;
 }
@@ -305,14 +309,38 @@ void UInventoryDeliveryComponent::AddLoadedDelivery(const FPendingInventoryDeliv
 	PendingDeliveries.MarkItemDirty(PendingDeliveries.Items.Last());
 }
 
+static bool DeliveryPrecedes(const FPendingInventoryDelivery& A, const FPendingInventoryDelivery& B)
+{
+	if (A.CreatedAtUnixMs != B.CreatedAtUnixMs)
+		return A.CreatedAtUnixMs < B.CreatedAtUnixMs;
+
+	return A.DeliveryId < B.DeliveryId;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+TArray<FGuid> UInventoryDeliveryComponent::GetOrderedDeliveryIds() const
+{
+	// Fast arrays can swap entries on removal. Never sort the replicated storage on the client.
+	TArray<const FPendingInventoryDelivery*> Ordered;
+	Ordered.Reserve(PendingDeliveries.Items.Num());
+	for (const FPendingInventoryDelivery& Delivery : PendingDeliveries.Items)
+		Ordered.Add(&Delivery);
+
+	Ordered.Sort(DeliveryPrecedes);
+	TArray<FGuid> Ids;
+	Ids.Reserve(Ordered.Num());
+	for (const FPendingInventoryDelivery* Delivery : Ordered)
+		Ids.Add(Delivery->DeliveryId);
+
+	return Ids;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UInventoryDeliveryComponent::SortLoadedDeliveries()
 {
-	PendingDeliveries.Items.StableSort([](const FPendingInventoryDelivery& A, const FPendingInventoryDelivery& B)
-	{
-		if (A.CreatedAtUnixMs != B.CreatedAtUnixMs)
-			return A.CreatedAtUnixMs < B.CreatedAtUnixMs;
-		return A.DeliveryId.ToString() < B.DeliveryId.ToString();
-	});
+	PendingDeliveries.Items.Sort(DeliveryPrecedes);
 	PendingDeliveries.MarkArrayDirty();
 	BroadcastChanged();
 }

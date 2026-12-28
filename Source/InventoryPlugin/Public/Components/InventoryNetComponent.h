@@ -4,6 +4,7 @@
 #include "Components/ActorComponent.h"
 #include "CoinValue.h"
 #include "Definitions.h"
+#include "InventoryDelivery.h"
 #include "InventoryNetComponent.generated.h"
 
 class IInventoryPlayerInterface;
@@ -18,6 +19,20 @@ class UInventoryItemEquipable;
 class UInventoryDeliveryComponent;
 class UEquipmentComponent;
 class UInventoryComponent;
+
+UENUM()
+enum class EDeliveryClaimStatus : uint8
+{
+	Claiming,
+	Complete,
+	NoRoom,
+	InvalidDestination,
+	Retry,
+	Resync,
+	ReturnRequired
+};
+
+DECLARE_MULTICAST_DELEGATE_TwoParams(FDeliveryClaimChanged, EDeliveryClaimStatus, FGuid);
 
 USTRUCT()
 struct INVENTORYPLUGIN_API FRepairQuoteLine
@@ -283,6 +298,14 @@ public:
 	UFUNCTION(Server, Reliable, Category = "Inventory|Staging")
 	void Server_ReturnStagingItem(FGuid ReservationId);
 
+	bool RequestPendingDelivery(FGuid DeliveryId, FInventoryDeliveryDestination Destination = {});
+	void RequestAllPendingDeliveries();
+	bool IsDeliveryClaimPending() const { return bDeliveryClaimPending; }
+	FDeliveryClaimChanged DeliveryClaimChanged;
+
+	UFUNCTION(Client, Reliable)
+	void Client_DeliveryClaimStatus(EDeliveryClaimStatus Status, FGuid DeliveryId);
+
 	UFUNCTION(Server, Reliable, WithValidation, Category = "Inventory|Delivery")
 	void Server_ClaimPendingDelivery(FGuid DeliveryId);
 
@@ -485,6 +508,7 @@ protected:
 	void RejectLootRequest();
 
 private:
+	bool bDeliveryClaimPending = false;
 	bool bRepairPending = false;
 	bool ApplyRepair(AActor* Repairer, EEquipmentSlot Slot, const FCoinValue& Price, const TArray<FRepairQuoteLine>& Lines);
 

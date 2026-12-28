@@ -4,12 +4,26 @@
 #include "Components/InventoryNetComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InventoryUtilities.h"
+#include "TimerManager.h"
 #include "Interfaces/InventoryPlayerInterface.h"
 #include "Items/InventoryItemBase.h"
 #include "UI/PendingDeliveryDragDropOperation.h"
 
+void UPendingDeliverySlotWidget::CancelDeliveryInput()
+{
+	PressedDeliveryId.Invalidate();
+	IsRightClicking = false;
+	if (GetWorld())
+		GetWorld()->GetTimerManager().ClearTimer(RightClickTimerHandle);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UPendingDeliverySlotWidget::InitializeDelivery(const FPendingInventoryDelivery& Delivery, AActor* OwnerActor)
 {
+	if (DeliveryId != Delivery.DeliveryId)
+		CancelDeliveryInput();
+
 	DeliveryId = Delivery.DeliveryId;
 	const UInventoryItemBase* DeliveryItem = UInventoryUtilities::GetItemFromID(Delivery.ItemID, GetWorld());
 	InitBareData(DeliveryItem, OwnerActor, TileSize, Delivery.Durability);
@@ -19,6 +33,7 @@ void UPendingDeliverySlotWidget::InitializeDelivery(const FPendingInventoryDeliv
 
 void UPendingDeliverySlotWidget::ClearDelivery()
 {
+	CancelDeliveryInput();
 	DeliveryId.Invalidate();
 	InitBareData(nullptr, nullptr, TileSize);
 	SetToolTipText(FText::GetEmpty());
@@ -29,7 +44,10 @@ FReply UPendingDeliverySlotWidget::NativeOnMouseButtonDown(const FGeometry& InGe
 	const FPointerEvent& InMouseEvent)
 {
 	if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && DeliveryId.IsValid() && Item)
+	{
+		PressedDeliveryId = DeliveryId;
 		return FReply::Handled().DetectDrag(TakeWidget(), EKeys::LeftMouseButton);
+	}
 	return Super::NativeOnMouseButtonDown(InGeometry, InMouseEvent);
 }
 
@@ -37,7 +55,7 @@ void UPendingDeliverySlotWidget::NativeOnDragDetected(const FGeometry& InGeometr
 	const FPointerEvent& InMouseEvent, UDragDropOperation*& OutOperation)
 {
 	Super::NativeOnDragDetected(InGeometry, InMouseEvent, OutOperation);
-	if (!DeliveryId.IsValid() || !Item)
+	if (!DeliveryId.IsValid() || PressedDeliveryId != DeliveryId || !Item)
 		return;
 
 	UPendingDeliveryDragDropOperation* Operation = Cast<UPendingDeliveryDragDropOperation>(
@@ -73,8 +91,7 @@ bool UPendingDeliverySlotWidget::RightClickShortEffect_Implementation()
 	{
 		if (UInventoryNetComponent* Net = Player->GetInventoryNetComponent())
 		{
-			Net->Server_ClaimPendingDelivery(DeliveryId);
-			return true;
+			return Net->RequestPendingDelivery(DeliveryId);
 		}
 	}
 	return false;
