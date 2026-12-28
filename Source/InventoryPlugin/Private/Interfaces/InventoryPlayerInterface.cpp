@@ -907,13 +907,13 @@ void IInventoryPlayerInterface::Server_StopRepairTrade()
 void IInventoryPlayerInterface::Server_PlayerRepairEquipment(EEquipmentSlot Slot, const FCoinValue& Price)
 {
 	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
-		Comp->Server_PlayerRepairEquipment(Slot, Price);
+		Comp->RequestRepair(Comp->RepairerActor, Slot, Price);
 }
 
 void IInventoryPlayerInterface::Server_PlayerRepairAllEquipment(const FCoinValue& TotalPrice)
 {
 	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
-		Comp->Server_PlayerRepairAllEquipment(TotalPrice);
+		Comp->RequestRepair(Comp->RepairerActor, EEquipmentSlot::Unknown, TotalPrice);
 }
 
 void IInventoryPlayerInterface::Server_PlayerAutoEquipItem(int32 InTopLeft, EBagSlot InSlot, int32 InItemId)

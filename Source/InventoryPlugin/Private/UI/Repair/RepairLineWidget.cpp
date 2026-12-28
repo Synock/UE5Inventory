@@ -34,16 +34,22 @@ void URepairLineWidget::NativeOnListItemObjectSet(UObject* ListItemObject)
 {
 	IUserObjectListEntry::NativeOnListItemObjectSet(ListItemObject);
 
-	URepairLineData* Data = Cast<URepairLineData>(ListItemObject);
+	if (const auto* Entry = Cast<URepairLineData>(ListItemObject))
+		RefreshEntry(*Entry);
+}
 
-	if (Data)
-	{
-		UpdateDisplay(Data->Data);
-		ItemID = Data->Data.ItemID;
-		ItemSlot = Data->Data.Slot;
-		CurrentDurability = Data->Data.CurrentDurability;
-		MaxDurability = Data->Data.MaxDurability;
-	}
+//----------------------------------------------------------------------------------------------------------------------
+
+void URepairLineWidget::RefreshEntry(const URepairLineData& Entry)
+{
+	ParentRepairWidget = Entry.GetTypedOuter<URepairWidget>();
+	ItemID = Entry.Data.ItemID;
+	ItemSlot = Entry.Data.Slot;
+	CurrentDurability = Entry.Data.CurrentDurability;
+	MaxDurability = Entry.Data.MaxDurability;
+	UpdateDisplay(Entry.Data);
+	if (ParentRepairWidget)
+		ParentRepairWidget->OnRowUpdated.Broadcast(*this, Entry.Data);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -83,19 +89,12 @@ void URepairLineWidget::UpdateDisplay(const FRepairLineDataStruct& ItemData)
 	// Update repair button state based on durability
 	if (RepairButton)
 	{
-		// Disable button if item is at full durability
-		bool bNeedsRepair = ItemData.CurrentDurability < ItemData.MaxDurability;
-
-		// Check if parent repair widget has repair in progress
-		bool bRepairInProgress = false;
-
-		if (ParentRepairWidget)
-		{
-			bRepairInProgress = ParentRepairWidget->IsRepairInProgress();
-		}
-
-		// Enable button only if needs repair AND no repair is in progress
-		RepairButton->SetIsEnabled(bNeedsRepair && !bRepairInProgress);
+		const auto* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+		const bool bBusy = ParentRepairWidget && ParentRepairWidget->IsRepairInProgress();
+		const bool bNeedsRepair = ItemData.CurrentDurability < ItemData.MaxDurability;
+		const bool bCanPay = Player && Player->GetCoinComponentConst() && !ItemData.RepairCost.IsEmpty() &&
+			Player->PlayerCanPayAmount(ItemData.RepairCost);
+		RepairButton->SetIsEnabled(bNeedsRepair && bCanPay && !bBusy);
 	}
 }
 
@@ -104,12 +103,8 @@ void URepairLineWidget::UpdateDisplay(const FRepairLineDataStruct& ItemData)
 void URepairLineWidget::OnRepairButtonClicked()
 {
 	// Use the stored parent repair widget reference
-	if (ParentRepairWidget)
-	{
-		RepairButton->SetIsEnabled(false);
-		RepairCost->SetCoinValue({});
+	if (ParentRepairWidget && RepairButton && RepairButton->GetIsEnabled())
 		ParentRepairWidget->RepairItem(ItemID, ItemSlot);
-	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -175,10 +170,15 @@ FReply URepairLineWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry, con
 	{
 		if (IInventoryPlayerInterface* PC = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
 		{
-			PC->GetInventoryHUDInterface()->DisplayItemDescriptionFromSource(
-				UInventoryUtilities::GetItemFromID(ItemID, GetWorld()),
-				InMouseEvent.GetScreenSpacePosition().X,
-				InMouseEvent.GetScreenSpacePosition().Y, this);
+			auto* HUD = PC->GetInventoryHUDInterface();
+			const auto* Item = UInventoryUtilities::GetItemFromID(ItemID, GetWorld());
+			if (HUD && Item)
+			{
+				const FVector2D Position = InMouseEvent.GetScreenSpacePosition();
+				HUD->DisplayItemDescriptionWithDurabilityFromSource(Item, Position.X, Position.Y,
+					CurrentDurability, MaxDurability, this);
+				return FReply::Handled();
+			}
 		}
 	}
 

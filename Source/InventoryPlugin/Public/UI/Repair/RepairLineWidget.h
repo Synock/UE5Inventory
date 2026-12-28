@@ -143,6 +143,7 @@ protected:
 	virtual FReply NativeOnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
 
 public:
+	void RefreshEntry(const URepairLineData& Entry);
 	virtual void NativeOnListItemObjectSet(UObject* ListItemObject) override;
 
 	/**

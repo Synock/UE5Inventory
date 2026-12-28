@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
@@ -98,6 +98,8 @@ public:
 
 	UFUNCTION(BlueprintCallable)
 	FString GetDurabilityConditionString() const;
+
+	static FString DurabilityCondition(float Durability, float Maximum);
 
 	UFUNCTION(BlueprintCallable)
 	virtual FString GetDurabilityString() const;

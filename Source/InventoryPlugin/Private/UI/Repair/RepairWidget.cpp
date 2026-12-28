@@ -3,9 +3,11 @@
 #include "UI/Merchant/CoinDisplayWidget.h"
 #include "InventoryUtilities.h"
 #include "Interfaces/InventoryPlayerInterface.h"
-#include "Interfaces/EquipmentInterface.h"
+#include "Components/BankComponent.h"
 #include "Components/EquipmentComponent.h"
 #include "Items/InventoryItemEquipable.h"
+#include "Components/CoinComponent.h"
+#include "Components/InventoryNetComponent.h"
 #include "Components/ListView.h"
 #include "Components/Button.h"
 
@@ -25,96 +27,47 @@ void URepairWidget::NativeConstruct()
 	{
 		CloseButton->OnClicked.AddUniqueDynamic(this, &URepairWidget::OnCloseButtonClicked);
 	}
-
-	// Bind list view entry initialization to set parent widget reference
-	if (RepairItemList)
-	{
-		RepairItemList->OnEntryWidgetGenerated().RemoveAll(this);
-		RepairItemList->OnEntryWidgetGenerated().AddUObject(this, &URepairWidget::OnRepairLineWidgetGenerated);
-	}
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-
-void URepairWidget::OnRepairLineWidgetGenerated(UUserWidget& GeneratedWidget)
-{
-	// Set the parent repair widget reference on newly generated line widgets
-	if (URepairLineWidget* LineWidget = Cast<URepairLineWidget>(&GeneratedWidget))
-	{
-		LineWidget->SetParentRepairWidget(this);
-	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void URepairWidget::BuildRepairableItemList()
 {
-	RepairableItems.Empty();
-	TotalRepairCost = FCoinValue{0, 0, 0, 0};
-
-	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
-	if (!Player || !RepairerActor)
-	{
+	RepairableItems.Reset();
+	TotalRepairCost = FCoinValue();
+	const UEquipmentComponent* Gear = BoundEquipment.Get();
+	if (!Gear || !IsValid(RepairerActor.GetObject()))
 		return;
-	}
 
-	// Get player's equipment component through the interface
-	const UEquipmentComponent* EquipmentComp = Cast<UEquipmentComponent>(
-		Player->GetInventoryOwningActor()->GetComponentByClass(UEquipmentComponent::StaticClass()));
-
-	if (!EquipmentComp)
+	const auto& Equipment = Gear->GetAllEquipment();
+	for (int32 Index = 1; Index < Equipment.Num() && Index < static_cast<int32>(EEquipmentSlot::Last); ++Index)
 	{
-		return;
-	}
+		const UInventoryItemEquipable* Item = Equipment[Index];
+		const EEquipmentSlot EquipmentSlot = static_cast<EEquipmentSlot>(Index);
+		float Durability = 0.f;
+		FText Reason;
+		if (!Item || !RepairerActor->CanRepairItem(Item, Reason) || !Gear->GetEquipmentDurability(EquipmentSlot, Durability))
+			continue;
 
-	// Get all equipped items
-	const TArray<const UInventoryItemEquipable*>& AllEquipment = EquipmentComp->GetAllEquipment();
+		const float Maximum = Item->GetTotalDurability();
+		if (!FMath::IsFinite(Durability) || !FMath::IsFinite(Maximum) || Maximum <= 0.f)
+			continue;
 
-	// Iterate through all equipment slots
-	for (int32 i = 0; i < AllEquipment.Num(); ++i)
-	{
-		if (const UInventoryItemEquipable* Item = AllEquipment[i])
+		FRepairItemData& Entry = RepairableItems.AddDefaulted_GetRef();
+		Entry.ItemID = Item->ItemID;
+		Entry.Icon = Item->Icon;
+		Entry.ItemName = Item->GetItemName();
+		Entry.Slot = EquipmentSlot;
+		Entry.CurrentDurability = Durability;
+		Entry.MaxDurability = Maximum;
+		Entry.bNeedsRepair = Durability < Maximum;
+		if (Entry.bNeedsRepair)
 		{
-			FText RepairRejectionReason;
-			if (!RepairerActor->CanRepairItem(Item, RepairRejectionReason))
-			{
-				continue;
-			}
-
-			const EEquipmentSlot EquipmentSlot = static_cast<EEquipmentSlot>(i);
-			float CurrentDurability = 0.0f;
-
-			// Get current durability for this slot
-			if (EquipmentComp->GetEquipmentDurability(EquipmentSlot, CurrentDurability))
-			{
-				const float MaxDurability = Item->GetTotalDurability();
-				const bool bNeedsRepair = CurrentDurability < MaxDurability;
-
-				// Calculate repair cost
-				FCoinValue RepairCost = RepairerActor->CalculateRepairCost(
-					Item->ItemID, CurrentDurability, MaxDurability);
-
-				// Add to total if needs repair
-				if (bNeedsRepair)
-				{
-					TotalRepairCost += RepairCost;
-				}
-
-				// Create repair item data
-				FRepairItemData ItemData;
-				ItemData.ItemID = Item->ItemID;
-				ItemData.Icon = Item->Icon;
-				ItemData.ItemName = Item->Name;
-				ItemData.Slot = EquipmentSlot;
-				ItemData.CurrentDurability = CurrentDurability;
-				ItemData.MaxDurability = MaxDurability;
-				ItemData.RepairCost = RepairCost;
-				ItemData.bNeedsRepair = bNeedsRepair;
-
-				RepairableItems.Add(ItemData);
-			}
+			Entry.RepairCost = RepairerActor->CalculateRepairCost(Item->ItemID, Durability, Maximum);
+			TotalRepairCost += Entry.RepairCost;
 		}
 	}
+	TotalRepairCost.ReduceCoinAmount();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -122,35 +75,49 @@ void URepairWidget::BuildRepairableItemList()
 void URepairWidget::PopulateRepairItemList()
 {
 	if (!RepairItemList)
-	{
 		return;
-	}
 
-	// Clear existing items in the list view
-	RepairItemList->ClearListItems();
-
-	// Convert FRepairItemData to URepairLineData objects and add to ListView
-	for (const FRepairItemData& ItemData : RepairableItems)
+	// Preserve the list objects, scroll offset and equipment order when only wear or price changed.
+	TArray<URepairLineData*> Rows;
+	bool bRebuild = RepairableItems.Num() != RepairItemList->GetNumItems();
+	for (const FRepairItemData& Item : RepairableItems)
 	{
-		URepairLineData* LineData = NewObject<URepairLineData>(this);
-		if (LineData)
+		auto* Line = Cast<URepairLineData>(RepairItemList->GetItemAt(Rows.Num()));
+		if (!Line || Line->Data.Slot != Item.Slot)
 		{
-			// Convert FRepairItemData to FRepairLineDataStruct
-			LineData->Data.ItemID = ItemData.ItemID;
-			LineData->Data.Icon = ItemData.Icon;
-			LineData->Data.ItemName = ItemData.ItemName;
-			LineData->Data.Slot = ItemData.Slot;
-			LineData->Data.RepairCost = ItemData.RepairCost;
-			LineData->Data.CurrentDurability = ItemData.CurrentDurability;
-			LineData->Data.MaxDurability = ItemData.MaxDurability;
-
-			// Add to list view
-			RepairItemList->AddItem(LineData);
+			Line = NewObject<URepairLineData>(this);
+			bRebuild = true;
 		}
+
+		Line->Data.ItemID = Item.ItemID;
+		Line->Data.Icon = Item.Icon;
+		Line->Data.ItemName = Item.ItemName;
+		Line->Data.Slot = Item.Slot;
+		Line->Data.RepairCost = Item.RepairCost;
+		Line->Data.CurrentDurability = Item.CurrentDurability;
+		Line->Data.MaxDurability = Item.MaxDurability;
+		Rows.Add(Line);
 	}
 
-	// Request regeneration of all entries
-	RepairItemList->RequestRefresh();
+	if (bRebuild)
+	{
+		const float Offset = RepairItemList->GetScrollOffset();
+		RepairItemList->SetListItems(Rows);
+		RepairItemList->SetScrollOffset(Offset);
+	}
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+int32 URepairWidget::GetDamagedCount() const
+{
+	int32 Count = 0;
+	for (const FRepairItemData& Entry : RepairableItems)
+	{
+		if (Entry.bNeedsRepair)
+			++Count;
+	}
+	return Count;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -158,89 +125,75 @@ void URepairWidget::PopulateRepairItemList()
 void URepairWidget::UpdateRepairAllCostDisplay()
 {
 	if (RepairAllCost)
-	{
 		RepairAllCost->SetCoinValue(TotalRepairCost);
-	}
 
-	// Check if transaction is in progress
-	const bool bTransactionInProgress = IsRepairInProgress();
-
-	// Update Repair All button
+	const bool bBusy = IsRepairInProgress();
 	if (RepairAllButton)
-	{
-		// Check if there are items to repair
-		const bool bHasItemsToRepair = RepairableItems.ContainsByPredicate([](const FRepairItemData& Item)
-		{
-			return Item.bNeedsRepair;
-		});
-
-		// Check if player can afford repair all
-		const bool bCanAffordRepairAll = CanAffordRepairAll();
-
-		// Enable button only if: has items to repair, can afford, and no repair in progress
-		const bool bShouldEnable = bHasItemsToRepair && bCanAffordRepairAll && !bTransactionInProgress;
-		RepairAllButton->SetIsEnabled(bShouldEnable);
-
-	}
-
-	// Disable close button during transactions
+		RepairAllButton->SetIsEnabled(!bBusy && GetDamagedCount() > 0 && CanAffordRepairAll());
 	if (CloseButton)
-	{
-		CloseButton->SetIsEnabled(!bTransactionInProgress);
-	}
+		CloseButton->SetIsEnabled(!IsRepairPending());
 
-	// Disable repair item list during transactions
 	if (RepairItemList)
 	{
-		RepairItemList->SetIsEnabled(!bTransactionInProgress);
+		for (UUserWidget* Widget : RepairItemList->GetDisplayedEntryWidgets())
+		{
+			auto* Row = Cast<URepairLineWidget>(Widget);
+			if (auto* Entry = Row ? Row->GetListItem<URepairLineData>() : nullptr)
+				Row->RefreshEntry(*Entry);
+		}
 	}
+	OnOfferChanged.Broadcast();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void URepairWidget::SubmitRepair(EEquipmentSlot EquipmentSlot, const FCoinValue& Price)
+{
+	UInventoryNetComponent* Net = BoundNet.Get();
+	if (!Net || IsRepairInProgress() || !IsValid(RepairerActor.GetObject()) || Price.IsEmpty())
+		return;
+
+	if (!BoundPurse.IsValid() || !FCoinValue::CanPayWithChange(BoundPurse->GetPurseContent(), Price))
+	{
+		OnNotEnoughMoneyDelegate.Broadcast();
+		return;
+	}
+
+	TArray<FRepairQuoteLine> Displayed;
+	for (const FRepairItemData& Item : RepairableItems)
+	{
+		if (!Item.bNeedsRepair || (EquipmentSlot != EEquipmentSlot::Unknown && Item.Slot != EquipmentSlot))
+			continue;
+
+		FRepairQuoteLine& Line = Displayed.AddDefaulted_GetRef();
+		Line.Slot = Item.Slot;
+		Line.ItemID = Item.ItemID;
+		Line.Copper = Item.RepairCost.ToCopperValue();
+	}
+
+	bSubmitted = true;
+	bOfferRejected = false;
+	Net->RequestRepair(Cast<AActor>(RepairerActor.GetObject()), EquipmentSlot, Price, Displayed);
+	UpdateRepairAllCostDisplay();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void URepairWidget::OnRepairAllButtonClicked()
 {
-	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
-	if (!Player)
-	{
-		return;
-	}
-
-	// Check if already processing a transaction
-	if (Player->GetTransactionBoolean())
-	{
-		return;
-	}
-
-	// Check if player can afford repair all
-	if (!Player->PlayerCanPayAmount(TotalRepairCost))
-	{
-		OnNotEnoughMoneyDelegate.Broadcast();
-		return;
-	}
-
-	// Set transaction boolean to disable buttons
-	Player->SetTransactionBoolean(true);
-
-	// Update UI to reflect disabled state
-	UpdateRepairAllCostDisplay();
-
-	// Call player interface to repair all equipment
-	Player->PlayerRepairAllEquipment(TotalRepairCost);
-
-	OnRepairSuccessfulDelegate.Broadcast();
-
-	// Note: Refresh will be called from OnRepairTransactionComplete when server responds
+	if (GetDamagedCount() > 0)
+		SubmitRepair(EEquipmentSlot::Unknown, TotalRepairCost);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void URepairWidget::OnCloseButtonClicked()
 {
+	if (IsRepairPending() || OnDone.ExecuteIfBound())
+		return;
+
 	if (IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
-	{
 		Player->StopRepairTrade();
-	}
 
 	DeInitRepairData();
 }
@@ -249,80 +202,107 @@ void URepairWidget::OnCloseButtonClicked()
 
 void URepairWidget::RepairItem(int32 ItemID, EEquipmentSlot EquipmentSlot)
 {
-	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
-	if (!Player || ItemID <= 0)
+	for (const FRepairItemData& Item : RepairableItems)
 	{
-		return;
+		if (Item.Slot == EquipmentSlot && Item.ItemID == ItemID && Item.bNeedsRepair)
+		{
+			SubmitRepair(EquipmentSlot, Item.RepairCost);
+			return;
+		}
 	}
-
-	// Check if already processing a transaction
-	if (Player->GetTransactionBoolean())
-	{
-		return;
-	}
-
-	// Find the item in the repairable items list
-	const FRepairItemData* ItemToRepair = RepairableItems.FindByPredicate([ItemID, EquipmentSlot](const FRepairItemData& Item)
-	{
-		return Item.ItemID == ItemID && Item.Slot == EquipmentSlot;
-	});
-
-	if (!ItemToRepair || !ItemToRepair->bNeedsRepair)
-	{
-		return;
-	}
-
-	// Check if player can afford repair
-	if (!Player->PlayerCanPayAmount(ItemToRepair->RepairCost))
-	{
-		OnNotEnoughMoneyDelegate.Broadcast();
-		return;
-	}
-
-	// Set transaction boolean to disable buttons
-	Player->SetTransactionBoolean(true);
-
-	// Update UI to reflect disabled state
-	UpdateRepairAllCostDisplay();
-
-	// Call player interface to repair specific item
-	Player->PlayerRepairEquipment(EquipmentSlot, ItemToRepair->RepairCost);
-
-	OnRepairSuccessfulDelegate.Broadcast();
-
-	// Note: Refresh will be called from OnRepairTransactionComplete when server responds
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void URepairWidget::InitRepairData(AActor* InputRepairerActor)
 {
-	if (!RepairerActor && InputRepairerActor && InputRepairerActor->Implements<URepairInterface>())
+	auto* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+	auto* Service = Cast<IRepairInterface>(InputRepairerActor);
+	if (!Player || !Service || !IsValid(InputRepairerActor))
 	{
-		RepairerActor.SetObject(InputRepairerActor);
-		RepairerActor.SetInterface(Cast<IRepairInterface>(InputRepairerActor));
-
-		if (RepairerName)
-		{
-			RepairerName->SetText(FText::FromString(RepairerActor->GetRepairerName()));
-		}
-
-		Refresh();
+		DeInitRepairData();
+		return;
 	}
+
+	if (InputRepairerActor != RepairerActor.GetObject())
+		DeInitRepairData();
+	else
+		UnbindRepairEvents();
+
+	RepairerActor.SetObject(InputRepairerActor);
+	RepairerActor.SetInterface(Service);
+	if (RepairerName)
+		RepairerName->SetText(FText::FromString(Service->GetRepairerName()));
+
+	AActor* Owner = Player->GetInventoryOwningActor();
+	BoundEquipment = Owner ? Owner->GetComponentByClass<UEquipmentComponent>() : nullptr;
+	BoundPurse = Player->GetCoinComponent();
+	BoundNet = Player->GetInventoryNetComponent();
+	// The controller shares its transaction lock across service tabs.
+	if (auto* Bank = Player->GetBankComponent())
+		Bank->OnTransferStateChanged.AddUObject(this, &URepairWidget::UpdateRepairAllCostDisplay);
+	if (auto* Gear = BoundEquipment.Get())
+	{
+		Gear->EquipmentDispatcher.AddUniqueDynamic(this, &URepairWidget::OnEquipmentDurabilityReplicated);
+		Gear->EquipmentDispatcher_Server.AddUniqueDynamic(this, &URepairWidget::OnEquipmentDurabilityReplicated);
+	}
+	if (auto* Coins = BoundPurse.Get())
+	{
+		Coins->PurseDispatcher.AddUniqueDynamic(this, &URepairWidget::OnPurseChanged);
+		Coins->PurseDispatcher_Server.AddUniqueDynamic(this, &URepairWidget::OnPurseChanged);
+	}
+	if (auto* Net = BoundNet.Get())
+		Net->OnRepairProcessed.AddUObject(this, &URepairWidget::OnRepairProcessed);
+	Refresh();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void URepairWidget::UnbindRepairEvents()
+{
+	if (auto* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
+	{
+		if (auto* Bank = Player->GetBankComponent())
+			Bank->OnTransferStateChanged.RemoveAll(this);
+	}
+	if (auto* Gear = BoundEquipment.Get())
+	{
+		Gear->EquipmentDispatcher.RemoveAll(this);
+		Gear->EquipmentDispatcher_Server.RemoveAll(this);
+	}
+	if (auto* Coins = BoundPurse.Get())
+	{
+		Coins->PurseDispatcher.RemoveAll(this);
+		Coins->PurseDispatcher_Server.RemoveAll(this);
+	}
+	if (auto* Net = BoundNet.Get())
+		Net->OnRepairProcessed.RemoveAll(this);
+
+	BoundEquipment.Reset();
+	BoundPurse.Reset();
+	BoundNet.Reset();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void URepairWidget::NativeDestruct()
+{
+	UnbindRepairEvents();
+	Super::NativeDestruct();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void URepairWidget::DeInitRepairData()
 {
+	UnbindRepairEvents();
+	bSubmitted = false;
+	bOfferRejected = false;
 	RepairerActor = nullptr;
-	RepairableItems.Empty();
-	TotalRepairCost = FCoinValue{0, 0, 0, 0};
-
+	RepairableItems.Reset();
+	TotalRepairCost = FCoinValue();
 	if (RepairItemList)
-	{
 		RepairItemList->ClearListItems();
-	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -338,38 +318,25 @@ void URepairWidget::Refresh()
 
 bool URepairWidget::CanAffordRepairAll() const
 {
-	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
-	return Player && Player->PlayerCanPayAmount(TotalRepairCost);
+	return BoundPurse.IsValid() && FCoinValue::CanPayWithChange(BoundPurse->GetPurseContent(), TotalRepairCost);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void URepairWidget::OnRepairProcessed(bool bSuccess)
+{
+	const bool bOwnRequest = bSubmitted;
+	bSubmitted = false;
+	bOfferRejected = bOwnRequest && !bSuccess;
+	Refresh();
+	if (bOwnRequest && bSuccess)
+		OnRepairSuccessfulDelegate.Broadcast();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void URepairWidget::OnRepairTransactionComplete()
 {
-	// Reset transaction state to re-enable buttons
-	if (IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer()))
-	{
-		Player->ResetTransaction();
-	}
-
-	// Bind to equipment dispatcher to refresh when durability replication completes
-	// This is more robust than a timer, especially with network latency
-	if (AActor* OwningActor = GetOwningPlayerPawn())
-	{
-		if (IEquipmentInterface* EquipmentInterface = Cast<IEquipmentInterface>(OwningActor))
-		{
-			if (UEquipmentComponent* EquipmentComp = EquipmentInterface->GetEquipmentComponent())
-			{
-				// Bind one-shot delegate to refresh when durability changes are replicated
-				FScriptDelegate RefreshDelegate;
-				RefreshDelegate.BindUFunction(this, FName("OnEquipmentDurabilityReplicated"));
-				EquipmentComp->EquipmentDispatcher.Add(RefreshDelegate);
-				return;
-			}
-		}
-	}
-
-	// Fallback if we couldn't bind to dispatcher
 	Refresh();
 }
 
@@ -377,28 +344,29 @@ void URepairWidget::OnRepairTransactionComplete()
 
 void URepairWidget::OnEquipmentDurabilityReplicated()
 {
-	// Unbind from dispatcher (one-shot behavior)
-	if (AActor* OwningActor = GetOwningPlayerPawn())
-	{
-		if (IEquipmentInterface* EquipmentInterface = Cast<IEquipmentInterface>(OwningActor))
-		{
-			if (UEquipmentComponent* EquipmentComp = EquipmentInterface->GetEquipmentComponent())
-			{
-				EquipmentComp->EquipmentDispatcher.RemoveAll(this);
-			}
-		}
-	}
-
-	// Now refresh with updated durability values
 	Refresh();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void URepairWidget::OnPurseChanged()
+{
+	UpdateRepairAllCostDisplay();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+bool URepairWidget::IsRepairPending() const
+{
+	return BoundNet.IsValid() && BoundNet->IsRepairPending();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 bool URepairWidget::IsRepairInProgress() const
 {
-	IInventoryPlayerInterface* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
-	return Player && Player->GetTransactionBoolean();
+	auto* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+	return IsRepairPending() || (Player && Player->GetTransactionBoolean());
 }
 
 //----------------------------------------------------------------------------------------------------------------------

@@ -89,33 +89,49 @@ void UCoinComponent::EditCoinContent(int32 InputCP, int32 InputSP, int32 InputGP
 
 void UCoinComponent::PayAndAdjust(const FCoinValue& Cost)
 {
+	TryPayAndAdjust(Cost);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+bool UCoinComponent::TryPayAndAdjust(const FCoinValue& Cost)
+{
 	if (GetOwnerRole() != ROLE_Authority)
-		return;
+		return false;
 
 	if (!Cost.IsNonNegative())
 	{
 		UE_LOG(LogInventoryPlugin, Warning, TEXT("Rejected negative PayAndAdjust cost on %s"), *GetName());
-		return;
+		return false;
 	}
 
-	FCoinValue CurrentCoinValue = PurseContent;
-	FCoinValue PaidCost = Cost;
-	if (!FCoinValue::RetrieveValue(CurrentCoinValue, PaidCost))
+	if (!FCoinValue::CanPayWithChange(PurseContent, Cost))
 	{
 		UE_LOG(LogInventoryPlugin, Warning, TEXT("Rejected unaffordable PayAndAdjust cost on %s"), *GetName());
-		return;
+		return false;
 	}
 
-	PurseContent = {
-		CurrentCoinValue.CopperPieces - PaidCost.CopperPieces,
-		CurrentCoinValue.SilverPieces - PaidCost.SilverPieces,
-		CurrentCoinValue.GoldPieces - PaidCost.GoldPieces,
-		CurrentCoinValue.PlatinumPieces - PaidCost.PlatinumPieces
-	};
+	FCoinValue Available = PurseContent;
+	FCoinValue Debit = Cost;
+	const int64 Balance = Available.ToCopperValue() - Cost.ToCopperValue();
+	if (FCoinValue::RetrieveValue(Available, Debit) && FCoinValue::CanPay(Available, Debit) &&
+		Available.ToCopperValue() - Debit.ToCopperValue() == Balance)
+	{
+		PurseContent = FCoinValue(Available.CopperPieces - Debit.CopperPieces,
+			Available.SilverPieces - Debit.SilverPieces, Available.GoldPieces - Debit.GoldPieces,
+			Available.PlatinumPieces - Debit.PlatinumPieces);
+	}
+	else
+	{
+		// Several lower denominations together can pay a price that no single stack covers.
+		if (Balance / 1000 > MAX_int32)
+			return false;
+		PurseContent = FCoinValue(Balance % 10, Balance / 10 % 10, Balance / 100 % 10, Balance / 1000);
+	}
 
-	UE_LOG(LogInventoryPlugin, Verbose, TEXT("PayAndAdjust: %s"), *GetName());
 	SyncPublicPurseContent();
 	PurseDispatcher_Server.Broadcast();
+	return true;
 }
 
 //----------------------------------------------------------------------------------------------------------------------

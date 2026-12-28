@@ -205,10 +205,14 @@ UTexture2D* UItemDescriptionWidget::GetTextureIcon() const
 
 FString UItemDescriptionWidget::GetDurabilityConditionString() const
 {
-	const float DurabilityPercent = GetDurabilityPercentage();
+	return DurabilityCondition(ItemDurability, ItemMaxDurability);
+}
 
-	if (DurabilityPercent >= 100.0f)
-		return "Pristine";
+//----------------------------------------------------------------------------------------------------------------------
+
+FString UItemDescriptionWidget::DurabilityCondition(float Durability, float Maximum)
+{
+	const float DurabilityPercent = Maximum > 0.f ? Durability / Maximum * 100.f : 100.f;
 	if (DurabilityPercent >= 75.0f)
 		return "Pristine";
 	if (DurabilityPercent >= 50.0f)

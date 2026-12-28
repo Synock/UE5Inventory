@@ -19,6 +19,26 @@ class UInventoryDeliveryComponent;
 class UEquipmentComponent;
 class UInventoryComponent;
 
+USTRUCT()
+struct INVENTORYPLUGIN_API FRepairQuoteLine
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	EEquipmentSlot Slot = EEquipmentSlot::Unknown;
+
+	UPROPERTY()
+	int32 ItemID = 0;
+
+	UPROPERTY()
+	int64 Copper = 0;
+
+	bool operator==(const FRepairQuoteLine& Other) const
+	{
+		return Slot == Other.Slot && ItemID == Other.ItemID && Copper == Other.Copper;
+	}
+};
+
 /**
  * @class UInventoryNetComponent
  *
@@ -236,11 +256,21 @@ public:
 	UFUNCTION(Server, Reliable, Category = "Inventory|Repair")
 	void Server_StopRepairTrade();
 
-	UFUNCTION(Server, Reliable, WithValidation, Category = "Inventory|Repair")
-	void Server_PlayerRepairEquipment(EEquipmentSlot Slot, const FCoinValue& Price);
+	DECLARE_MULTICAST_DELEGATE_OneParam(FRepairProcessed, bool);
+	FRepairProcessed OnRepairProcessed;
+	bool IsRepairPending() const { return bRepairPending; }
+
+	void RequestRepair(AActor* Repairer, EEquipmentSlot Slot, const FCoinValue& Price,
+		const TArray<FRepairQuoteLine>& Displayed = {});
+	bool CollectRepairQuote(AActor* Repairer, EEquipmentSlot Slot, TArray<FRepairQuoteLine>& Lines,
+		FCoinValue& Total) const;
 
 	UFUNCTION(Server, Reliable, WithValidation, Category = "Inventory|Repair")
-	void Server_PlayerRepairAllEquipment(const FCoinValue& TotalPrice);
+	void Server_RepairEquipment(AActor* Repairer, EEquipmentSlot Slot, const FCoinValue& Price,
+		const TArray<FRepairQuoteLine>& Lines);
+
+	UFUNCTION(Client, Reliable)
+	void Client_RepairProcessed(bool bSuccess);
 
 	//==================================================================================================================
 	// Staging RPCs
@@ -350,8 +380,8 @@ protected:
 	// -- Repair --
 	virtual void HandleRepairTrade(AActor* InputRepairerActor);
 	virtual void HandleStopRepairTrade();
-	virtual void HandlePlayerRepairEquipment(EEquipmentSlot Slot, const FCoinValue& Price);
-	virtual void HandlePlayerRepairAllEquipment(const FCoinValue& TotalPrice);
+	virtual bool CanUseRepairService(AActor* Repairer) const;
+	virtual void OnEquipmentRepaired(const TArray<FRepairQuoteLine>& Lines, const FCoinValue& Price) {}
 
 	// -- Staging --
 	virtual void HandleCancelStagingArea();
@@ -455,6 +485,9 @@ protected:
 	void RejectLootRequest();
 
 private:
+	bool bRepairPending = false;
+	bool ApplyRepair(AActor* Repairer, EEquipmentSlot Slot, const FCoinValue& Price, const TArray<FRepairQuoteLine>& Lines);
+
 	int32 PendingStagingUpdates = 0;
 	TArray<FGuid> ExpectedReservations;
 	FCoinValue ExpectedCoins;

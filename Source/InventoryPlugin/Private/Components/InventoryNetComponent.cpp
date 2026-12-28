@@ -530,24 +530,58 @@ void UInventoryNetComponent::Server_StopRepairTrade_Implementation()
 	HandleStopRepairTrade();
 }
 
-void UInventoryNetComponent::Server_PlayerRepairEquipment_Implementation(EEquipmentSlot Slot, const FCoinValue& Price)
+void UInventoryNetComponent::RequestRepair(AActor* Repairer, EEquipmentSlot Slot, const FCoinValue& Price,
+	const TArray<FRepairQuoteLine>& Displayed)
 {
-	HandlePlayerRepairEquipment(Slot, Price);
+	if (bRepairPending)
+		return;
+
+	TArray<FRepairQuoteLine> Lines;
+	FCoinValue Total;
+	if (!PlayerInterface || PlayerInterface->GetTransactionBoolean() || !IsValid(Repairer) ||
+		!CollectRepairQuote(Repairer, Slot, Lines, Total) || !Total.HasSameValue(Price) ||
+		(!Displayed.IsEmpty() && Displayed != Lines))
+	{
+		OnRepairProcessed.Broadcast(false);
+		return;
+	}
+
+	bRepairPending = true;
+	PlayerInterface->SetTransactionBoolean(true);
+	Server_RepairEquipment(Repairer, Slot, Total, Lines);
 }
 
-bool UInventoryNetComponent::Server_PlayerRepairEquipment_Validate(EEquipmentSlot Slot, const FCoinValue& Price)
+//----------------------------------------------------------------------------------------------------------------------
+
+bool UInventoryNetComponent::Server_RepairEquipment_Validate(AActor* Repairer, EEquipmentSlot Slot,
+	const FCoinValue& Price, const TArray<FRepairQuoteLine>& Lines)
 {
-	return ValidatePlayerRepairEquipment(Slot, Price);
+	if (Lines.Num() >= static_cast<int32>(EEquipmentSlot::Last))
+		return false;
+
+	return Slot == EEquipmentSlot::Unknown ? ValidatePlayerRepairAllEquipment(Price) :
+		ValidatePlayerRepairEquipment(Slot, Price);
 }
 
-void UInventoryNetComponent::Server_PlayerRepairAllEquipment_Implementation(const FCoinValue& TotalPrice)
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryNetComponent::Server_RepairEquipment_Implementation(AActor* Repairer, EEquipmentSlot Slot,
+	const FCoinValue& Price, const TArray<FRepairQuoteLine>& Lines)
 {
-	HandlePlayerRepairAllEquipment(TotalPrice);
+	Client_RepairProcessed(ApplyRepair(Repairer, Slot, Price, Lines));
 }
 
-bool UInventoryNetComponent::Server_PlayerRepairAllEquipment_Validate(const FCoinValue& TotalPrice)
+//----------------------------------------------------------------------------------------------------------------------
+
+void UInventoryNetComponent::Client_RepairProcessed_Implementation(bool bSuccess)
 {
-	return ValidatePlayerRepairAllEquipment(TotalPrice);
+	if (!bRepairPending)
+		return;
+
+	bRepairPending = false;
+	if (PlayerInterface)
+		PlayerInterface->ResetTransaction();
+	OnRepairProcessed.Broadcast(bSuccess);
 }
 
 // --- Staging ---
@@ -1289,104 +1323,92 @@ void UInventoryNetComponent::HandleStopRepairTrade()
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UInventoryNetComponent::HandlePlayerRepairEquipment(EEquipmentSlot Slot, const FCoinValue& Price)
+bool UInventoryNetComponent::CanUseRepairService(AActor* Repairer) const
 {
-	if (!PlayerInterface || !RepairerActor)
-		return;
-
-	IEquipmentInterface* Equipment = GetEquipmentInterface();
-	if (!Equipment)
-		return;
-
-	UEquipmentComponent* EquipComp = Equipment->GetEquipmentComponent();
-	if (!EquipComp)
-		return;
-
-	const UInventoryItemEquipable* Item = EquipComp->GetItemAtSlot(Slot);
-	if (!Item)
-		return;
-
-	float CurrentDurability = 0.0f;
-	if (!EquipComp->GetEquipmentDurability(Slot, CurrentDurability))
-		return;
-
-	if (CurrentDurability >= Item->GetTotalDurability())
-		return;
-
-	const IRepairInterface* RepairInterface = Cast<IRepairInterface>(RepairerActor);
-	if (!RepairInterface)
-		return;
-
-	const FCoinValue ServerPrice = RepairInterface->CalculateRepairCost(Item->ItemID, CurrentDurability,
-	                                                                    Item->GetTotalDurability());
-	if (!Price.IsNonNegative() || !PlayerInterface->PlayerCanPayAmount(ServerPrice))
-		return;
-
-	PlayerInterface->GetCoinComponent()->PayAndAdjust(ServerPrice);
-
-	if (IMerchantInterface* MerchantInterface = Cast<IMerchantInterface>(RepairerActor))
-		MerchantInterface->ReceiveCoin(ServerPrice);
-
-	EquipComp->SetEquipmentDurability(Slot, Item->GetTotalDurability());
+	return IsValid(Repairer) && Repairer->Implements<URepairInterface>();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UInventoryNetComponent::HandlePlayerRepairAllEquipment(const FCoinValue& TotalPrice)
+bool UInventoryNetComponent::CollectRepairQuote(AActor* Repairer, EEquipmentSlot Slot,
+	TArray<FRepairQuoteLine>& Lines, FCoinValue& Total) const
 {
-	if (!PlayerInterface || !RepairerActor)
-		return;
-
+	Lines.Reset();
+	Total = FCoinValue();
 	IEquipmentInterface* Equipment = GetEquipmentInterface();
-	if (!Equipment)
-		return;
+	const UEquipmentComponent* Gear = Equipment ? Equipment->GetEquipmentComponent() : nullptr;
+	const auto* Service = Cast<IRepairInterface>(Repairer);
+	if (!Gear || !Service || Slot >= EEquipmentSlot::Last)
+		return false;
 
-	UEquipmentComponent* EquipComp = Equipment->GetEquipmentComponent();
-	if (!EquipComp)
-		return;
-
-	const IRepairInterface* RepairInterface = Cast<IRepairInterface>(RepairerActor);
-	if (!RepairInterface)
-		return;
-
-	FCoinValue ServerPrice{0, 0, 0, 0};
-	const TArray<const UInventoryItemEquipable*>& AllEquipment = EquipComp->GetAllEquipment();
-	for (int32 i = 0; i < AllEquipment.Num(); ++i)
+	const auto& Items = Gear->GetAllEquipment();
+	int64 Copper = 0;
+	for (int32 Index = 1; Index < Items.Num() && Index < static_cast<int32>(EEquipmentSlot::Last); ++Index)
 	{
-		if (const UInventoryItemEquipable* Item = AllEquipment[i])
-		{
-			const EEquipmentSlot ItemSlot = static_cast<EEquipmentSlot>(i);
-			float CurrentDurability = 0.0f;
-			if (EquipComp->GetEquipmentDurability(ItemSlot, CurrentDurability)
-				&& CurrentDurability < Item->GetTotalDurability())
-			{
-				ServerPrice += RepairInterface->CalculateRepairCost(Item->ItemID, CurrentDurability,
-				                                                    Item->GetTotalDurability());
-			}
-		}
+		const EEquipmentSlot Position = static_cast<EEquipmentSlot>(Index);
+		const UInventoryItemEquipable* Item = Items[Index];
+		if (!Item || (Slot != EEquipmentSlot::Unknown && Position != Slot))
+			continue;
+
+		FText Reason;
+		float Wear = 0.f;
+		if (!Service->CanRepairItem(Item, Reason) || !Gear->GetEquipmentDurability(Position, Wear))
+			continue;
+
+		const float Maximum = Item->GetTotalDurability();
+		if (!FMath::IsFinite(Wear) || !FMath::IsFinite(Maximum) || Maximum <= 0.f || Wear >= Maximum)
+			continue;
+
+		const FCoinValue Cost = Service->CalculateRepairCost(Item->ItemID, Wear, Maximum);
+		if (!Cost.IsNonNegative() || Cost.IsEmpty() || Gear->IsEquipmentSlotReserved(Position))
+			return false;
+
+		FRepairQuoteLine& Line = Lines.AddDefaulted_GetRef();
+		Line.Slot = Position;
+		Line.ItemID = Item->ItemID;
+		Line.Copper = Cost.ToCopperValue();
+		Copper += Line.Copper;
 	}
 
-	if (!TotalPrice.IsNonNegative() || !PlayerInterface->PlayerCanPayAmount(ServerPrice))
-		return;
+	if (Lines.IsEmpty() || Copper / 1000 > MAX_int32)
+		return false;
 
-	PlayerInterface->GetCoinComponent()->PayAndAdjust(ServerPrice);
+	Total = FCoinValue(Copper % 10, Copper / 10 % 10, Copper / 100 % 10, Copper / 1000);
+	return true;
+}
 
-	if (IMerchantInterface* MerchantInterface = Cast<IMerchantInterface>(RepairerActor))
-		MerchantInterface->ReceiveCoin(ServerPrice);
+//----------------------------------------------------------------------------------------------------------------------
 
-	for (int32 i = 0; i < AllEquipment.Num(); ++i)
+bool UInventoryNetComponent::ApplyRepair(AActor* Repairer, EEquipmentSlot Slot, const FCoinValue& Price,
+	const TArray<FRepairQuoteLine>& Lines)
+{
+	if (!PlayerInterface || !GetOwner()->HasAuthority() || Repairer != RepairerActor ||
+		!CanUseRepairService(Repairer) || !Price.IsNonNegative())
+		return false;
+
+	// Equal totals alone cannot identify swapped gear or a different set of damaged items.
+	TArray<FRepairQuoteLine> Current;
+	FCoinValue Total;
+	if (!CollectRepairQuote(Repairer, Slot, Current, Total) || Current != Lines || !Total.HasSameValue(Price))
+		return false;
+
+	UCoinComponent* Coins = PlayerInterface->GetCoinComponent();
+	if (!Coins || !FCoinValue::CanPayWithChange(Coins->GetPurseContent(), Total) || !Coins->TryPayAndAdjust(Total))
+		return false;
+
+	UEquipmentComponent* Gear = GetEquipmentInterface()->GetEquipmentComponent();
+	for (const FRepairQuoteLine& Line : Current)
 	{
-		if (const UInventoryItemEquipable* Item = AllEquipment[i])
-		{
-			const EEquipmentSlot ItemSlot = static_cast<EEquipmentSlot>(i);
-			float CurrentDurability = 0.0f;
-			if (EquipComp->GetEquipmentDurability(ItemSlot, CurrentDurability))
-			{
-				if (CurrentDurability < Item->GetTotalDurability())
-					EquipComp->SetEquipmentDurability(ItemSlot, Item->GetTotalDurability());
-			}
-		}
+		const UInventoryItemEquipable* Item = Gear->GetItemAtSlot(Line.Slot);
+		Gear->SetEquipmentDurability(Line.Slot, Item->GetTotalDurability());
 	}
+
+	if (auto* Merchant = Cast<IMerchantInterface>(Repairer))
+		Merchant->ReceiveCoin(Total);
+
+	OnEquipmentRepaired(Current, Total);
+	Gear->EquipmentDispatcher_Server.Broadcast();
+	return true;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -2009,7 +2031,7 @@ bool UInventoryNetComponent::ValidatePlayerSellEquippedItemToMerchant(EEquipment
 
 bool UInventoryNetComponent::ValidatePlayerRepairEquipment(EEquipmentSlot Slot, const FCoinValue& Price)
 {
-	return Slot != EEquipmentSlot::Unknown && Price.IsNonNegative();
+	return Slot > EEquipmentSlot::Unknown && Slot < EEquipmentSlot::Last && Price.IsNonNegative();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
