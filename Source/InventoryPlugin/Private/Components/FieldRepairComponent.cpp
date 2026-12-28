@@ -1,20 +1,15 @@
 #include "Components/FieldRepairComponent.h"
-#include "InventoryPlugin.h"
 
 #include "InventoryUtilities.h"
-#include "InventoryPlugin.h"
 #include "Components/EquipmentComponent.h"
-#include "InventoryPlugin.h"
+#include "Components/InventoryComponent.h"
+#include "Interfaces/EquipmentInterface.h"
 #include "Interfaces/FieldRepairInterface.h"
-#include "InventoryPlugin.h"
 #include "Interfaces/InventoryPlayerInterface.h"
-#include "InventoryPlugin.h"
-#include "Items/InventoryItemFieldRepair.h"
-#include "InventoryPlugin.h"
+#include "Items/InventoryItemEquipable.h"
 #include "Items/Interfaces/InventoryItemFieldRepairInterface.h"
-#include "InventoryPlugin.h"
 #include "Net/UnrealNetwork.h"
-#include "InventoryPlugin.h"
+#include "TimerManager.h"
 
 UFieldRepairComponent::UFieldRepairComponent()
 {
@@ -22,69 +17,54 @@ UFieldRepairComponent::UFieldRepairComponent()
 	SetIsReplicatedByDefault(true);
 }
 
+//----------------------------------------------------------------------------------------------------------------------
+
 void UFieldRepairComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME_CONDITION(UFieldRepairComponent, ActiveFieldRepair, COND_OwnerOnly);
 }
 
+//----------------------------------------------------------------------------------------------------------------------
+
 void UFieldRepairComponent::OnRep_ActiveFieldRepair()
 {
-	// Notify clients when repair state changes
-	if (ActiveFieldRepair.bIsActive)
+	const FActiveFieldRepair& Repair = ActiveFieldRepair;
+	if (Repair.bIsActive)
 	{
-		// Repair started - broadcast to UI
-		OnFieldRepairStarted.Broadcast(
-			ActiveFieldRepair.RepairKitItemID,
-			ActiveFieldRepair.RepairKitBagSlot,
-			ActiveFieldRepair.RepairKitTopLeft,
-			ActiveFieldRepair.TargetEquipmentSlot,
-			ActiveFieldRepair.TargetBagSlot
-		);
+		OnFieldRepairStarted.Broadcast(Repair.RepairKitItemID, Repair.RepairKitBagSlot, Repair.RepairKitTopLeft,
+			Repair.TargetEquipmentSlot, Repair.TargetBagSlot);
+		return;
 	}
-	else
+
+	bAwaitingResult = false;
+	if (Repair.bCompletedSuccessfully)
 	{
-		// Repair ended - check if it completed successfully or failed/cancelled
-		if (ActiveFieldRepair.bCompletedSuccessfully)
-		{
-			// Success - broadcast completion with replicated values
-			OnFieldRepairCompleted.Broadcast(
-				ActiveFieldRepair.ResultActualRepairAmount,
-				ActiveFieldRepair.ResultNewTargetDurability,
-				ActiveFieldRepair.ResultNewKitDurability
-			);
-		}
-		else
-		{
-			// Failed or cancelled - use the replicated failure reason to provide specific feedback
-			FText FailureMessage;
-			switch (ActiveFieldRepair.FailureReason)
-			{
-			case EFieldRepairFailureReason::SkillCheckFailed:
-				FailureMessage = FText::FromString(TEXT("Repair skill check failed"));
-				OnFieldRepairFailed.Broadcast(FailureMessage);
-				break;
-			case EFieldRepairFailureReason::Interrupted:
-				FailureMessage = FText::FromString(TEXT("Repair was interrupted by combat or forbidden action"));
-				OnFieldRepairCancelled.Broadcast(FailureMessage);
-				break;
-			case EFieldRepairFailureReason::ManuallyCancelled:
-				FailureMessage = FText::FromString(TEXT("Repair manually cancelled"));
-				OnFieldRepairCancelled.Broadcast(FailureMessage);
-				break;
-			case EFieldRepairFailureReason::ValidationFailed:
-				FailureMessage = FText::FromString(TEXT("Repair validation failed"));
-				OnFieldRepairFailed.Broadcast(FailureMessage);
-				break;
-			default:
-				FailureMessage = FText::FromString(TEXT("Repair was interrupted or failed"));
-				OnFieldRepairCancelled.Broadcast(FailureMessage);
-				break;
-			}
-		}
+		OnFieldRepairCompleted.Broadcast(Repair.ResultActualRepairAmount, Repair.ResultNewTargetDurability,
+			Repair.ResultNewKitDurability);
+		return;
+	}
+
+	switch (Repair.FailureReason)
+	{
+	case EFieldRepairFailureReason::SkillCheckFailed:
+		OnFieldRepairFailed.Broadcast(FText::FromString(TEXT("The repair attempt failed.")));
+		break;
+	case EFieldRepairFailureReason::Interrupted:
+		OnFieldRepairCancelled.Broadcast(FText::FromString(TEXT("Repair interrupted.")));
+		break;
+	case EFieldRepairFailureReason::ManuallyCancelled:
+		OnFieldRepairCancelled.Broadcast(FText::FromString(TEXT("Repair cancelled.")));
+		break;
+	case EFieldRepairFailureReason::ValidationFailed:
+		OnFieldRepairFailed.Broadcast(FText::FromString(TEXT("Check the kit and item, then try again.")));
+		break;
+	default:
+		break;
 	}
 }
 
+//----------------------------------------------------------------------------------------------------------------------
 
 bool UFieldRepairComponent::ValidateRepairKit(int32 RepairKitItemID, EBagSlot RepairKitBagSlot, int32 RepairKitTopLeft,
                                               UInventoryComponent* InventoryComp,
@@ -92,7 +72,8 @@ bool UFieldRepairComponent::ValidateRepairKit(int32 RepairKitItemID, EBagSlot Re
                                               const IInventoryItemFieldRepairInterface*& OutRepairInterface,
                                               float& OutRepairKitDurability) const
 {
-	if (!InventoryComp)
+	if (!InventoryComp || RepairKitItemID <= 0 || RepairKitTopLeft < 0 || RepairKitTopLeft > 4095 ||
+		RepairKitBagSlot <= EBagSlot::Unknown || RepairKitBagSlot >= EBagSlot::LastValidBag)
 		return false;
 
 	// Validate repair kit bag is valid
@@ -126,11 +107,14 @@ bool UFieldRepairComponent::ValidateRepairKit(int32 RepairKitItemID, EBagSlot Re
 		}
 	}
 
-	if (OutRepairKitDurability <= 0.0f)
+	if (!FMath::IsFinite(OutRepairKitDurability) || OutRepairKitDurability <= 0.f ||
+		OutRepairInterface->GetChargeConsumptionAmount() <= 0 || !FMath::IsFinite(OutRepairInterface->GetRepairDuration()))
 		return false;
 
 	return true;
 }
+
+//----------------------------------------------------------------------------------------------------------------------
 
 bool UFieldRepairComponent::ValidateTargetItem(EEquipmentSlot TargetEquipmentSlot, EBagSlot TargetBagSlot,
                                                int32 TargetTopLeft, int32 TargetItemID,
@@ -139,7 +123,7 @@ bool UFieldRepairComponent::ValidateTargetItem(EEquipmentSlot TargetEquipmentSlo
                                                const UInventoryItemEquipable*& OutTargetItem,
                                                float& OutCurrentDurability) const
 {
-	if (!InventoryComp || !EquipmentComp)
+	if (!InventoryComp || !EquipmentComp || TargetItemID <= 0)
 		return false;
 
 	OutTargetItem = nullptr;
@@ -148,15 +132,19 @@ bool UFieldRepairComponent::ValidateTargetItem(EEquipmentSlot TargetEquipmentSlo
 	if (TargetEquipmentSlot != EEquipmentSlot::Unknown)
 	{
 		// Repairing equipped item
+		if (TargetEquipmentSlot >= EEquipmentSlot::Last || TargetBagSlot != EBagSlot::Unknown || TargetTopLeft != INDEX_NONE)
+			return false;
+
 		OutTargetItem = EquipmentComp->GetItemAtSlot(TargetEquipmentSlot);
-		if (!OutTargetItem)
+		if (!OutTargetItem || OutTargetItem->ItemID != TargetItemID)
 			return false;
 
 		// Get equipment durability
 		if (!EquipmentComp->GetEquipmentDurability(TargetEquipmentSlot, OutCurrentDurability))
 			return false;
 	}
-	else if (TargetBagSlot != EBagSlot::Unknown && TargetTopLeft >= 0)
+	else if (TargetBagSlot > EBagSlot::Unknown && TargetBagSlot < EBagSlot::LastValidBag &&
+		TargetTopLeft >= 0 && TargetTopLeft <= 4095)
 	{
 		// Repairing inventory item
 		if (!InventoryComp->IsBagValid(TargetBagSlot))
@@ -200,6 +188,7 @@ bool UFieldRepairComponent::ValidateTargetItem(EEquipmentSlot TargetEquipmentSlo
 	return true;
 }
 
+//----------------------------------------------------------------------------------------------------------------------
 
 bool UFieldRepairComponent::CheckIncomingRepairValidity(int32 RepairKitItemID, EBagSlot RepairKitBagSlot,
                                                         int32 RepairKitTopLeft, EEquipmentSlot TargetEquipmentSlot,
@@ -207,7 +196,8 @@ bool UFieldRepairComponent::CheckIncomingRepairValidity(int32 RepairKitItemID, E
                                                         int32 TargetItemID)
 {
 	IInventoryPlayerInterface* IIPI = Cast<IInventoryPlayerInterface>(GetOwner());
-	if (!IIPI)
+	const auto* Repairer = Cast<IFieldRepairInterface>(GetOwner());
+	if (!IIPI || !IIPI->GetEquipmentForInventory() || !Repairer || Repairer->IsForbiddenActionActiveWhileRepairing())
 		return false;
 
 	UInventoryComponent* InventoryComp = IIPI->GetInventoryComponent();
@@ -235,7 +225,8 @@ bool UFieldRepairComponent::CheckIncomingRepairValidity(int32 RepairKitItemID, E
 
 	// Additional validation: Check if repair kit can repair this specific item type
 	FText ValidationReason;
-	if (!RepairInterface->CanRepairItem(TargetItem, CurrentDurability, TargetItem->GetTotalDurability(),
+	if (!Repairer->MeetsFieldRepairSkill(RepairInterface) ||
+		!RepairInterface->CanRepairItem(TargetItem, CurrentDurability, TargetItem->GetTotalDurability(),
 	                                    RepairKitDurability, ValidationReason))
 	{
 		return false;
@@ -244,23 +235,47 @@ bool UFieldRepairComponent::CheckIncomingRepairValidity(int32 RepairKitItemID, E
 	return true;
 }
 
+//----------------------------------------------------------------------------------------------------------------------
+
 bool UFieldRepairComponent::BeginFieldRepair(int32 RepairKitItemID, EBagSlot RepairKitBagSlot, int32 RepairKitTopLeft,
                                              EEquipmentSlot TargetEquipmentSlot, EBagSlot TargetBagSlot,
                                              int32 TargetTopLeft, int32 TargetItemID)
 {
-	if (GetOwnerRole() != ROLE_Authority)
-	{
+	if (GetOwnerRole() != ROLE_Authority || IsRepairActive() || !GetWorld())
 		return false;
-	}
 
+	const uint32 Attempt = ActiveFieldRepair.Attempt + 1;
+	ActiveFieldRepair = FActiveFieldRepair();
+	ActiveFieldRepair.Attempt = Attempt;
 	if (!CheckIncomingRepairValidity(RepairKitItemID, RepairKitBagSlot, RepairKitTopLeft,
-	                                 TargetEquipmentSlot, TargetBagSlot, TargetTopLeft, TargetItemID))
+		TargetEquipmentSlot, TargetBagSlot, TargetTopLeft, TargetItemID))
 	{
-		// Validation failed - just return false, no need to broadcast (repair never started)
+		FinishRepair(EFieldRepairFailureReason::ValidationFailed);
 		return false;
 	}
 
-	//this is already checked out by the above function
+	auto* Player = CastChecked<IInventoryPlayerInterface>(GetOwner());
+	UInventoryComponent* Inventory = Player->GetInventoryComponent();
+	UEquipmentComponent* Equipment = Player->GetEquipmentForInventory()->GetEquipmentComponent();
+	ReservedInventory = Inventory;
+	ReservedEquipment = Equipment;
+	KitClaim = FGuid::NewGuid();
+	TargetClaim = FGuid::NewGuid();
+	if (!Inventory->ReserveItemUse(KitClaim, RepairKitBagSlot, RepairKitTopLeft, RepairKitItemID))
+	{
+		FinishRepair(EFieldRepairFailureReason::ValidationFailed);
+		return false;
+	}
+
+	const bool bReserved = TargetEquipmentSlot != EEquipmentSlot::Unknown ?
+		Equipment->ReserveItemUse(TargetClaim, TargetEquipmentSlot) :
+		Inventory->ReserveItemUse(TargetClaim, TargetBagSlot, TargetTopLeft, TargetItemID);
+	if (!bReserved)
+	{
+		FinishRepair(EFieldRepairFailureReason::ValidationFailed);
+		return false;
+	}
+
 	const UInventoryItemBase* RepairKitItem = UInventoryUtilities::GetItemFromID(RepairKitItemID, GetWorld());
 	const IInventoryItemFieldRepairInterface* RepairInterface = Cast<IInventoryItemFieldRepairInterface>(RepairKitItem);
 
@@ -275,292 +290,176 @@ bool UFieldRepairComponent::BeginFieldRepair(int32 RepairKitItemID, EBagSlot Rep
 	ActiveFieldRepair.StartTime = GetWorld()->GetTimeSeconds();
 	ActiveFieldRepair.RepairDuration = RepairInterface->GetRepairDuration();
 	ActiveFieldRepair.bIsActive = true;
-	ActiveFieldRepair.bCompletedSuccessfully = false; // Clear previous result
 
-	// Broadcast repair started event (will also trigger OnRep for clients)
-	OnFieldRepairStarted.Broadcast(RepairKitItemID, RepairKitBagSlot, RepairKitTopLeft,
-	                               TargetEquipmentSlot, TargetBagSlot);
-
-	// Start server-side timer to auto-complete repair after duration
-	if (UWorld* World = GetWorld())
+	FTimerManager& Timers = GetWorld()->GetTimerManager();
+	if (ActiveFieldRepair.RepairDuration > 0.f)
 	{
-		// Auto-complete timer
-		World->GetTimerManager().SetTimer(
-			ActiveFieldRepair.ServerTimerHandle,
-			this,
-			&UFieldRepairComponent::ServerAutoCompleteFieldRepair,
-			ActiveFieldRepair.RepairDuration,
-			false // Don't loop
-		);
-
-		// Interrupt monitoring timer (checks every 0.5s for combat/death/trading/etc)
-		FTimerHandle InterruptCheckHandle;
-		World->GetTimerManager().SetTimer(
-			InterruptCheckHandle,
-			this,
-			&UFieldRepairComponent::ServerCheckFieldRepairInterrupts,
-			InterruptCheckInterval, // Check every half second
-			true // Loop until repair completes or is cancelled
-		);
-
-		return true;
+		Timers.SetTimer(CompletionTimer, this, &UFieldRepairComponent::ServerAutoCompleteFieldRepair,
+			ActiveFieldRepair.RepairDuration, false);
+		Timers.SetTimer(InterruptTimer, this, &UFieldRepairComponent::ServerCheckFieldRepairInterrupts,
+			FMath::Max(.1f, InterruptCheckInterval), true);
 	}
 
-	return false;
+	OnRep_ActiveFieldRepair();
+	if (ActiveFieldRepair.RepairDuration <= 0.f)
+		ServerAutoCompleteFieldRepair();
+
+	return true;
 }
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UFieldRepairComponent::ReleaseReservations()
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(CompletionTimer);
+		World->GetTimerManager().ClearTimer(InterruptTimer);
+	}
+
+	if (UInventoryComponent* Inventory = ReservedInventory.Get())
+	{
+		Inventory->ReleaseItemUse(KitClaim);
+		Inventory->ReleaseItemUse(TargetClaim);
+	}
+	if (UEquipmentComponent* Equipment = ReservedEquipment.Get())
+		Equipment->ReleaseItemUse(TargetClaim);
+
+	ReservedInventory.Reset();
+	ReservedEquipment.Reset();
+	KitClaim.Invalidate();
+	TargetClaim.Invalidate();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UFieldRepairComponent::FinishRepair(EFieldRepairFailureReason Reason)
+{
+	ActiveFieldRepair.bIsActive = false;
+	ActiveFieldRepair.bCompletedSuccessfully = Reason == EFieldRepairFailureReason::None;
+	ActiveFieldRepair.FailureReason = Reason;
+	ReleaseReservations();
+	OnRep_ActiveFieldRepair();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 
 void UFieldRepairComponent::CancelFieldRepair()
 {
-	if (GetOwnerRole() != ROLE_Authority)
-		return;
-
-	if (!ActiveFieldRepair.bIsActive)
-		return; // No active repair to cancel
-
-	// Clear server timer
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().ClearTimer(ActiveFieldRepair.ServerTimerHandle);
-	}
-
-	// Clear state with manual cancellation reason (this will trigger OnRep for clients)
-	ActiveFieldRepair.bIsActive = false;
-	ActiveFieldRepair.FailureReason = EFieldRepairFailureReason::ManuallyCancelled;
-
-	// Broadcast cancellation event on server (for listen server)
-	OnFieldRepairCancelled.Broadcast(FText::FromString(TEXT("Repair manually cancelled")));
+	if (GetOwnerRole() == ROLE_Authority && IsRepairActive())
+		FinishRepair(EFieldRepairFailureReason::ManuallyCancelled);
 }
 
-void UFieldRepairComponent::BeginPlay()
-{
-	Super::BeginPlay();
-
-	// Bind client-side handler to repair completion event
-	// This will notify the HUD when repair finishes
-	//OnFieldRepairCompleted.AddDynamic(this, &UFieldRepairComponent::HandleRepairCompletedForHUD);
-}
+//----------------------------------------------------------------------------------------------------------------------
 
 void UFieldRepairComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	// Cleanup: unbind from the delegate
-	//OnFieldRepairCompleted.RemoveDynamic(this, &UFieldRepairComponent::HandleRepairCompletedForHUD);
-
+	ReleaseReservations();
 	Super::EndPlay(EndPlayReason);
 }
 
-void UFieldRepairComponent::HandleRepairCompletedForHUD(float ActualRepairAmount, float NewTargetDurability,
-                                                        float NewKitDurability)
-{
-	// This is called on both server (listen server) and clients when repair completes
-	// Notify the HUD interface about the completion
-
-	if (IInventoryPlayerInterface* PlayerInterface = Cast<IInventoryPlayerInterface>(GetOwner()))
-	{
-		if (IInventoryHUDInterface* HUD = PlayerInterface->GetInventoryHUDInterface())
-		{
-			// Use the replicated values from ActiveFieldRepair struct
-			HUD->Execute_NotifyFieldRepairFinished(
-				PlayerInterface->GetInventoryHUDObject(),
-				ActiveFieldRepair.RepairKitBagSlot,
-				ActiveFieldRepair.RepairKitTopLeft,
-				ActualRepairAmount,
-				NewTargetDurability,
-				NewKitDurability
-			);
-		}
-	}
-}
-
-void UFieldRepairComponent::ServerAutoCompleteFieldRepair()
-{
-	if (GetOwnerRole() != ROLE_Authority)
-		return;
-
-	// This is called by the server timer when repair duration elapses
-	if (!ActiveFieldRepair.bIsActive)
-		return;
-
-	// Perform the actual repair using the internal helper
-	ServerInternalCompleteFieldRepair();
-}
+//----------------------------------------------------------------------------------------------------------------------
 
 void UFieldRepairComponent::ServerCheckFieldRepairInterrupts()
 {
-	if (GetOwnerRole() != ROLE_Authority)
+	if (GetOwnerRole() != ROLE_Authority || !IsRepairActive())
 		return;
 
-	// This is called periodically to check if repair should be interrupted
-	if (!ActiveFieldRepair.bIsActive)
-	{
-		// Timer will complete naturally when repair finishes
-		return;
-	}
-
-	bool bShouldInterrupt = false;
-
-	IFieldRepairInterface* FieldRepairInterface = Cast<IFieldRepairInterface>(GetOwner());
-
-	if (FieldRepairInterface->IsForbiddenActionActiveWhileRepairing())
-	{
-		bShouldInterrupt = true;
-	}
-
-	if (bShouldInterrupt)
-	{
-		UE_LOG(LogInventoryPlugin, Warning, TEXT("Server interrupting field repair"));
-
-		// Clear server timer
-		if (UWorld* World = GetWorld())
-		{
-			World->GetTimerManager().ClearTimer(ActiveFieldRepair.ServerTimerHandle);
-		}
-
-		// Clear state with interrupt reason (this will trigger OnRep for clients)
-		ActiveFieldRepair.bIsActive = false;
-		ActiveFieldRepair.bCompletedSuccessfully = false;
-		ActiveFieldRepair.FailureReason = EFieldRepairFailureReason::Interrupted;
-
-		// Broadcast cancellation event on server (for listen server)
-		OnFieldRepairCancelled.Broadcast(FText::FromString(TEXT("Repair interrupted by combat or forbidden action")));
-	}
+	const auto* Player = Cast<IFieldRepairInterface>(GetOwner());
+	if (!Player || Player->IsForbiddenActionActiveWhileRepairing())
+		FinishRepair(EFieldRepairFailureReason::Interrupted);
 }
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UFieldRepairComponent::ServerAutoCompleteFieldRepair()
+{
+	ServerCheckFieldRepairInterrupts();
+	if (GetOwnerRole() == ROLE_Authority && IsRepairActive())
+		ServerInternalCompleteFieldRepair();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 
 void UFieldRepairComponent::ServerInternalCompleteFieldRepair()
 {
-	if (GetOwnerRole() != ROLE_Authority)
-		return;
-
-	if (!ActiveFieldRepair.bIsActive)
-		return; // Already completed or cancelled
-
-	IFieldRepairInterface* FieldRepairInterface = Cast<IFieldRepairInterface>(GetOwner());
-	if (FieldRepairInterface->IsForbiddenActionActiveWhileRepairing())
+	auto* Player = Cast<IInventoryPlayerInterface>(GetOwner());
+	auto* Repairer = Cast<IFieldRepairInterface>(GetOwner());
+	UInventoryComponent* Inventory = ReservedInventory.Get();
+	UEquipmentComponent* Equipment = ReservedEquipment.Get();
+	const FActiveFieldRepair& Job = ActiveFieldRepair;
+	const UInventoryItemBase* KitItem = nullptr;
+	const IInventoryItemFieldRepairInterface* Kit = nullptr;
+	const UInventoryItemEquipable* Target = nullptr;
+	float KitWear = 0.f;
+	float Wear = 0.f;
+	FText Reason;
+	if (!Player || !Repairer || !Inventory || !Equipment || Player->GetInventoryComponent() != Inventory ||
+		!Player->GetEquipmentForInventory() || Player->GetEquipmentForInventory()->GetEquipmentComponent() != Equipment ||
+		!ValidateRepairKit(Job.RepairKitItemID, Job.RepairKitBagSlot, Job.RepairKitTopLeft, Inventory, KitItem, Kit, KitWear) ||
+		!ValidateTargetItem(Job.TargetEquipmentSlot, Job.TargetBagSlot, Job.TargetTopLeft, Job.TargetItemID,
+			Inventory, Equipment, Target, Wear) || !Repairer->MeetsFieldRepairSkill(Kit) ||
+		!Kit->CanRepairItem(Target, Wear, Target->GetTotalDurability(), KitWear, Reason))
 	{
-		ActiveFieldRepair.bIsActive = false;
-		return;
-	}
-	IInventoryPlayerInterface* IIPI = Cast<IInventoryPlayerInterface>(GetOwner());
-	UInventoryComponent* InventoryComp = IIPI->GetInventoryComponent();
-	UEquipmentComponent* EquipmentComp = IIPI->GetEquipmentForInventory()->GetEquipmentComponent();
-
-	if (!InventoryComp || !EquipmentComp)
-	{
-		ActiveFieldRepair.bIsActive = false;
-		return;
-	}
-
-	// Re-validate repair kit using shared helper
-	const UInventoryItemBase* RepairKitItem = nullptr;
-	const IInventoryItemFieldRepairInterface* RepairInterface = nullptr;
-	float RepairKitDurability = 0.0f;
-
-	if (!ValidateRepairKit(ActiveFieldRepair.RepairKitItemID, ActiveFieldRepair.RepairKitBagSlot,
-	                       ActiveFieldRepair.RepairKitTopLeft, InventoryComp,
-	                       RepairKitItem, RepairInterface, RepairKitDurability))
-	{
-		ActiveFieldRepair.bIsActive = false;
-		ActiveFieldRepair.bCompletedSuccessfully = false;
-		ActiveFieldRepair.FailureReason = EFieldRepairFailureReason::ValidationFailed;
-
-		// Broadcast on server (for listen server), client will infer from OnRep
-		OnFieldRepairFailed.Broadcast(FText::FromString(TEXT("Repair kit no longer available or has no charges")));
+		FinishRepair(EFieldRepairFailureReason::ValidationFailed);
 		return;
 	}
 
-	// Re-validate target item using shared helper
-	const UInventoryItemEquipable* TargetItem = nullptr;
-	float CurrentDurability = 0.0f;
-
-	if (!ValidateTargetItem(ActiveFieldRepair.TargetEquipmentSlot, ActiveFieldRepair.TargetBagSlot,
-	                        ActiveFieldRepair.TargetTopLeft, ActiveFieldRepair.TargetItemID,
-	                        InventoryComp, EquipmentComp, TargetItem, CurrentDurability))
+	if (!Repairer->RollRepairSuccess(Kit))
 	{
-		ActiveFieldRepair.bIsActive = false;
-		ActiveFieldRepair.bCompletedSuccessfully = false;
-		ActiveFieldRepair.FailureReason = EFieldRepairFailureReason::ValidationFailed;
-
-		// Broadcast on server (for listen server), client will infer from OnRep
-		OnFieldRepairFailed.Broadcast(FText::FromString(TEXT("Target item no longer available or equipped")));
+		FinishRepair(EFieldRepairFailureReason::SkillCheckFailed);
 		return;
 	}
 
-	bool RepairSuccess = FieldRepairInterface->RollRepairSuccess(RepairInterface);
-	if (!RepairSuccess)
+	const float Maximum = Target->GetTotalDurability();
+	const float Amount = Kit->CalculateRepairAmount(Wear, Maximum) * Repairer->GetFieldRepairSkillModifier(Kit);
+	const float Limit = Maximum * FMath::Clamp(Kit->GetMaxDurabilityThreshold(), 0.f, 1.f);
+	const float NewWear = FMath::Min(Wear + Amount, Limit);
+	const float NewKitWear = FMath::Max(0.f, KitWear - Kit->GetChargeConsumptionAmount());
+	const bool bEquipped = Job.TargetEquipmentSlot != EEquipmentSlot::Unknown;
+	if (!FMath::IsFinite(Amount) || !FMath::IsFinite(NewWear) || NewWear <= Wear || (!bEquipped && NewWear > 100.f))
 	{
-		ActiveFieldRepair.bIsActive = false;
-		ActiveFieldRepair.bCompletedSuccessfully = false;
-		ActiveFieldRepair.FailureReason = EFieldRepairFailureReason::SkillCheckFailed;
-
-		OnFieldRepairFailed.Broadcast(FText::FromString(TEXT("Repair attempt failed")));
+		FinishRepair(EFieldRepairFailureReason::ValidationFailed);
 		return;
 	}
 
-	// Determine repair type
-	bool bIsEquipmentRepair = (ActiveFieldRepair.TargetEquipmentSlot != EEquipmentSlot::Unknown);
-	bool bIsInventoryRepair = (ActiveFieldRepair.TargetBagSlot != EBagSlot::Unknown && ActiveFieldRepair.TargetTopLeft
-		>= 0);
-
-	// SERVER-AUTHORITATIVE CALCULATIONS (same for both equipment and inventory)
-	float PlannedRepairAmount = RepairInterface->CalculateRepairAmount(CurrentDurability, TargetItem->GetTotalDurability()) *
-		FieldRepairInterface->GetFieldRepairSkillModifier(RepairInterface);
-
-	float MaxThreshold = RepairInterface->GetMaxDurabilityThreshold();
-
-	float NewTargetDurability = FMath::Min(CurrentDurability + PlannedRepairAmount,
-	                                       TargetItem->GetTotalDurability() * MaxThreshold);
-
-	float ActualRepairAmount = NewTargetDurability - CurrentDurability;
-
-	// Apply repair based on item location
-	if (bIsEquipmentRepair)
+	if (bEquipped)
+		Equipment->SetEquipmentDurability(Job.TargetEquipmentSlot, NewWear);
+	else if (!Inventory->UpdateItemDurability(Job.TargetBagSlot, Job.TargetTopLeft, Job.TargetItemID, NewWear))
 	{
-		// Apply repair to equipment
-		EquipmentComp->SetEquipmentDurability(ActiveFieldRepair.TargetEquipmentSlot, NewTargetDurability);
-
-		// Persistence handled by equipment component's replication
-	}
-	else if (bIsInventoryRepair)
-	{
-		// Apply repair to inventory item by directly updating durability
-		InventoryComp->UpdateItemDurability(ActiveFieldRepair.TargetBagSlot, ActiveFieldRepair.TargetTopLeft,
-		                                    ActiveFieldRepair.TargetItemID, NewTargetDurability);
+		FinishRepair(EFieldRepairFailureReason::ValidationFailed);
+		return;
 	}
 
-	const float DurabilityToRemove = RepairInterface->GetChargeConsumptionAmount();
-	const float ChargeAmount = FMath::Min(DurabilityToRemove, RepairKitDurability);
-	float NewKitDurability = FMath::Max(0.0f, RepairKitDurability - ChargeAmount);
-
-	if (NewKitDurability <= 0.0f)
+	bool bKitUpdated = true;
+	if (NewKitWear <= 0.f)
 	{
-		// Repair kit is depleted - remove from inventory
-		InventoryComp->RemoveItem(ActiveFieldRepair.RepairKitBagSlot, ActiveFieldRepair.RepairKitTopLeft);
+		// The ordinary removal path saves the consumed kit and requires the reservation to be released.
+		Inventory->ReleaseItemUse(KitClaim);
+		Inventory->RemoveItem(Job.RepairKitBagSlot, Job.RepairKitTopLeft);
+		bKitUpdated = Inventory->GetItemAtIndex(Job.RepairKitBagSlot, Job.RepairKitTopLeft) != Job.RepairKitItemID;
 	}
 	else
 	{
-		// Update repair kit durability by directly updating it
-		InventoryComp->UpdateItemDurability(ActiveFieldRepair.RepairKitBagSlot, ActiveFieldRepair.RepairKitTopLeft,
-		                                    ActiveFieldRepair.RepairKitItemID, NewKitDurability);
+		bKitUpdated = Inventory->UpdateItemDurability(Job.RepairKitBagSlot, Job.RepairKitTopLeft,
+			Job.RepairKitItemID, NewKitWear);
 	}
-
-	// Broadcast success event with server-authoritative values (on server for listen server)
-	OnFieldRepairCompleted.Broadcast(ActualRepairAmount, NewTargetDurability, NewKitDurability);
-
-	// Store results in replicated struct so clients can read them in OnRep
-	ActiveFieldRepair.ResultActualRepairAmount = ActualRepairAmount;
-	ActiveFieldRepair.ResultNewTargetDurability = NewTargetDurability;
-	ActiveFieldRepair.ResultNewKitDurability = NewKitDurability;
-	ActiveFieldRepair.bCompletedSuccessfully = true;
-
-	// Send chat notification (only on server, will be replicated via chat system)
-	const FString RepairMessage = FString::Printf(TEXT("You repaired %s, restoring %.1f durability."),
-	                                              *TargetItem->Name, ActualRepairAmount);
-
-	// Clear server timer if it hasn't fired yet
-	if (UWorld* World = GetWorld())
+	if (!bKitUpdated)
 	{
-		World->GetTimerManager().ClearTimer(ActiveFieldRepair.ServerTimerHandle);
+		if (bEquipped)
+			Equipment->SetEquipmentDurability(Job.TargetEquipmentSlot, Wear);
+		else
+			Inventory->UpdateItemDurability(Job.TargetBagSlot, Job.TargetTopLeft, Job.TargetItemID, Wear);
+
+		FinishRepair(EFieldRepairFailureReason::ValidationFailed);
+		return;
 	}
 
-	// Clear active repair state (this will trigger OnRep for clients)
-	ActiveFieldRepair.bIsActive = false;
+	if (bEquipped)
+		Repairer->SaveFieldRepairEquipment(Job.TargetEquipmentSlot);
+
+	ActiveFieldRepair.ResultActualRepairAmount = NewWear - Wear;
+	ActiveFieldRepair.ResultNewTargetDurability = NewWear;
+	ActiveFieldRepair.ResultNewKitDurability = NewKitWear;
+	FinishRepair(EFieldRepairFailureReason::None);
 }

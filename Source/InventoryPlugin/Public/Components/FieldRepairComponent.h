@@ -86,8 +86,9 @@ struct FActiveFieldRepair
 	UPROPERTY(BlueprintReadOnly)
 	EFieldRepairFailureReason FailureReason = EFieldRepairFailureReason::None;
 
-	// Server-side timer for auto-completion and interrupt monitoring (not replicated)
-	FTimerHandle ServerTimerHandle;
+	// Repeated immediate rejections must still reach the owner.
+	UPROPERTY()
+	uint32 Attempt = 0;
 };
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
@@ -101,6 +102,8 @@ public:
 
 	UFUNCTION(BlueprintCallable)
 	bool IsRepairActive() const { return ActiveFieldRepair.bIsActive; }
+	bool IsRepairPending() const { return bAwaitingResult || IsRepairActive(); }
+	void AwaitRepairResult() { bAwaitingResult = true; }
 
 	UFUNCTION(BlueprintCallable)
 	bool CheckIncomingRepairValidity(int32 RepairKitItemID, EBagSlot RepairKitBagSlot,
@@ -121,8 +124,6 @@ public:
 
 protected:
 
-	// Called when the game starts
-	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
@@ -172,17 +173,16 @@ protected:
 	/** Internal helper to complete repair with all validations */
 	void ServerInternalCompleteFieldRepair();
 
-	//------------------------------------------------------------------------------------------------------------------
-	// Field Repair -- Client-Side Event Handlers
-	//------------------------------------------------------------------------------------------------------------------
+	void FinishRepair(EFieldRepairFailureReason Reason);
+	void ReleaseReservations();
 
-	/** Client-side handler that notifies HUD when repair completes successfully */
-	UFUNCTION()
-	void HandleRepairCompletedForHUD(float ActualRepairAmount, float NewTargetDurability, float NewKitDurability);
-
-	//------------------------------------------------------------------------------------------------------------------
-	// Field Repair -- Shared Validation Helpers
-	//------------------------------------------------------------------------------------------------------------------
+	FTimerHandle CompletionTimer;
+	FTimerHandle InterruptTimer;
+	FGuid KitClaim;
+	FGuid TargetClaim;
+	TWeakObjectPtr<UInventoryComponent> ReservedInventory;
+	TWeakObjectPtr<UEquipmentComponent> ReservedEquipment;
+	bool bAwaitingResult = false;
 
 	/** Retrieves and validates repair kit data. Returns true if valid, populates out parameters */
 	bool ValidateRepairKit(int32 RepairKitItemID, EBagSlot RepairKitBagSlot, int32 RepairKitTopLeft,

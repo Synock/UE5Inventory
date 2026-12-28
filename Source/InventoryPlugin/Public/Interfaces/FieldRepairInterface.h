@@ -99,6 +99,9 @@ public:
 	// Field Repair -- RNG System Hooks
 	//------------------------------------------------------------------------------------------------------------------
 
+	virtual bool MeetsFieldRepairSkill(const IInventoryItemFieldRepairInterface* RepairKitUsed) const { return true; }
+	virtual void SaveFieldRepairEquipment(EEquipmentSlot Slot) {}
+
 	virtual bool RollRepairSuccess(const IInventoryItemFieldRepairInterface* RepairKitUsed) const { return true; }
 
 	/**
