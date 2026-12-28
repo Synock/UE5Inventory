@@ -996,10 +996,7 @@ void UInventoryNetComponent::HandleTransferCoinTo(UCoinComponent* GivingComponen
                                                    const FCoinValue& RemovedCoinValue, const FCoinValue& AddedCoinValue)
 {
 	if (GivingComponent)
-		GivingComponent->PayAndAdjust(RemovedCoinValue);
-
-	if (ReceivingComponent)
-		ReceivingComponent->AddCoins(AddedCoinValue);
+		GivingComponent->TryTransferTo(ReceivingComponent, RemovedCoinValue, AddedCoinValue);
 }
 
 //----------------------------------------------------------------------------------------------------------------------

@@ -132,19 +132,13 @@ void UCurrencySelectionWidget::OnOkButtonClicked()
 void UCurrencySelectionWidget::InitWidget(UCoinComponent* OriginCoinComponent, UCoinComponent* DestinationCoinComponent,
                                           ECurrencyType InputCurrencyType, ECurrencyType OutputCurrencyType, bool AllowForCurrencyChangeState)
 {
-	if (!DestinationCoinComponent)
+	if (!IsValid(OriginCoinComponent) || !IsValid(DestinationCoinComponent) || DestinationCoinComponent == OriginCoinComponent)
 		return;
-
-	if (DestinationCoinComponent == OriginCoinComponent)
-		return;
-
-	check(OriginCoinComponent);
-	check(DestinationCoinComponent);
 
 	CurrencyType = InputCurrencyType;
 	Origin = OriginCoinComponent;
 	Destination = DestinationCoinComponent;
-	DesiredCurrencyType = OutputCurrencyType;
+	DesiredCurrencyType = AllowForCurrencyChangeState ? OutputCurrencyType : InputCurrencyType;
 
 	// Determine maximum capacity based on currency type
 	switch (CurrencyType)

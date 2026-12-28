@@ -147,6 +147,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Inventory|Purse")
 	void RemoveCoins(const FCoinValue& CoinValue);
 
+	bool TryTransferTo(UCoinComponent* Destination, const FCoinValue& Debit, const FCoinValue& Credit);
+
 	/**
 	 * AddCoins method adds the given coin value to the purse inventory.
 	 *

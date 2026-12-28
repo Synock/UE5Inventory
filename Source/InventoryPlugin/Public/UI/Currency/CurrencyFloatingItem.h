@@ -94,4 +94,6 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Currency")
 	int32 GetCoinAmount() const { return CoinAmount; }
+
+	UCoinComponent* GetCoinOrigin() const { return CoinOrigin; }
 };

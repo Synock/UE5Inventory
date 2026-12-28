@@ -157,6 +157,39 @@ void UCoinComponent::PayAndAdjustSimple(const FCoinValue& Cost)
 
 //----------------------------------------------------------------------------------------------------------------------
 
+bool UCoinComponent::TryTransferTo(UCoinComponent* Destination, const FCoinValue& Debit, const FCoinValue& Credit)
+{
+	if (!IsValid(Destination) || Destination == this || GetOwnerRole() != ROLE_Authority ||
+		Destination->GetOwnerRole() != ROLE_Authority || Debit.IsEmpty() || !Debit.IsNonNegative() ||
+		!Credit.IsNonNegative() || !Debit.HasSameValue(Credit) || !FCoinValue::CanPay(PurseContent, Debit))
+		return false;
+
+	FCoinValue& Target = Destination->PurseContent;
+	if (Target.CopperPieces > MAX_int32 - Credit.CopperPieces ||
+		Target.SilverPieces > MAX_int32 - Credit.SilverPieces ||
+		Target.GoldPieces > MAX_int32 - Credit.GoldPieces ||
+		Target.PlatinumPieces > MAX_int32 - Credit.PlatinumPieces)
+		return false;
+
+	// Both balances must be final before trade, staging or persistence observers run.
+	PurseContent.CopperPieces -= Debit.CopperPieces;
+	PurseContent.SilverPieces -= Debit.SilverPieces;
+	PurseContent.GoldPieces -= Debit.GoldPieces;
+	PurseContent.PlatinumPieces -= Debit.PlatinumPieces;
+	Target.CopperPieces += Credit.CopperPieces;
+	Target.SilverPieces += Credit.SilverPieces;
+	Target.GoldPieces += Credit.GoldPieces;
+	Target.PlatinumPieces += Credit.PlatinumPieces;
+
+	SyncPublicPurseContent();
+	Destination->SyncPublicPurseContent();
+	PurseDispatcher_Server.Broadcast();
+	Destination->PurseDispatcher_Server.Broadcast();
+	return true;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UCoinComponent::RemoveCoins(const FCoinValue& CoinValue)
 {
 	if (GetOwnerRole() != ROLE_Authority)

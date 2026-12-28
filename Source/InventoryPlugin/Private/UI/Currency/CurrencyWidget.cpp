@@ -1,5 +1,9 @@
 #include "UI/Currency/CurrencyWidget.h"
+#include "Blueprint/DragDropOperation.h"
 #include "Interfaces/InventoryGameInstanceInterface.h"
+#include "Interfaces/InventoryHUDInterface.h"
+#include "Interfaces/InventoryPlayerInterface.h"
+#include "UI/Currency/CurrencyFloatingItem.h"
 
 //----------------------------------------------------------------------------------------------------------------------
 
@@ -64,6 +68,24 @@ void UCurrencyWidget::ShowBalance(const FSlateFontInfo& Font, FLinearColor Color
 	CurrencyText->SetFont(Font);
 	CurrencyText->SetColorAndOpacity(Color);
 	Refresh();
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+bool UCurrencyWidget::NativeOnDrop(const FGeometry& Geometry, const FDragDropEvent& Event, UDragDropOperation* Operation)
+{
+	auto* Dragged = Operation ? Cast<UCurrencyFloatingItem>(Operation->Payload) : nullptr;
+	auto* Player = Cast<IInventoryPlayerInterface>(GetOwningPlayer());
+	auto* HUD = Player ? Player->GetInventoryHUDInterface() : nullptr;
+	if (Dragged && HUD)
+	{
+		const ECurrencyType From = Dragged->GetCurrencyType();
+		const ECurrencyType To = GetDropCurrency(From);
+		if (HUD->OpenCoinTransfer(Dragged->GetCoinOrigin(), CoinComponent, From, To))
+			return true;
+	}
+
+	return Super::NativeOnDrop(Geometry, Event, Operation);
 }
 
 //----------------------------------------------------------------------------------------------------------------------

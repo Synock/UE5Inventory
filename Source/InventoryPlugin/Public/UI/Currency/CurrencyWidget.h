@@ -76,6 +76,7 @@ protected:
 	virtual void NativePreConstruct() override;
 
 	virtual void NativeOnMouseEnter(const FGeometry& Geometry, const FPointerEvent& Event) override;
+	virtual bool NativeOnDrop(const FGeometry& Geometry, const FDragDropEvent& Event, UDragDropOperation* Operation) override;
 	virtual void NativeOnMouseLeave(const FPointerEvent& Event) override;
 	bool bShowBalance = false;
 	FLinearColor BalanceColor;
@@ -112,6 +113,11 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|UI")
 	ECurrencyType GetCurrencyType() const { return CurrencyType; }
+
+	ECurrencyType GetDropCurrency(ECurrencyType SourceCurrency) const
+	{
+		return AllowForCurrencyChange ? CurrencyType : SourceCurrency;
+	}
 
 	/**
 	 * @brief Get the current coin amount

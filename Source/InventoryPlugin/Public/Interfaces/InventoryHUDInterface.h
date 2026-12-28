@@ -17,6 +17,8 @@
 
 class UInventoryItemBase;
 class UItemWidget;
+class UCoinComponent;
+enum class ECurrencyType : uint8;
 enum class EBagSlot : uint8;
 // This class does not need to be modified.
 UINTERFACE()
@@ -31,6 +33,11 @@ class INVENTORYPLUGIN_API IInventoryHUDInterface
 	GENERATED_BODY()
 
 public:
+	virtual bool OpenCoinTransfer(UCoinComponent* Origin, UCoinComponent* Destination, ECurrencyType From, ECurrencyType To)
+	{
+		return false;
+	}
+
 	/**
 	 * Give the owning game HUD first refusal on an inventory item right-click.
 	 *

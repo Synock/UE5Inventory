@@ -381,6 +381,7 @@ protected:
 	virtual void HandlePlayerSwapEquipment(int32 DroppedItemId, EEquipmentSlot DroppedInSlot, int32 SwappedItemId,
 	                                       EEquipmentSlot DraggedOutSlot);
 	virtual void HandlePlayerAutoEquipItem(int32 InTopLeft, EBagSlot InSlot, int32 InItemId);
+	void AcknowledgeStagingUpdate();
 	virtual void HandleTransferCoinTo(UCoinComponent* GivingComponent, UCoinComponent* ReceivingComponent,
 	                                  const FCoinValue& RemovedCoinValue, const FCoinValue& AddedCoinValue);
 	virtual void HandleDropItemFromInventory(int32 TopLeft, EBagSlot Slot, FVector DropLocation);
@@ -515,8 +516,6 @@ private:
 	int32 PendingStagingUpdates = 0;
 	TArray<FGuid> ExpectedReservations;
 	FCoinValue ExpectedCoins;
-
-	void AcknowledgeStagingUpdate();
 
 	UFUNCTION(Client, Reliable)
 	void Client_StagingUpdated(const TArray<FGuid>& Reservations, FCoinValue Coins);
