@@ -43,6 +43,8 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_BankPool, BlueprintReadWrite, Category = "Inventory|BankPool")
 	TArray<FMinimalItemStorage> Items;
 
+	TMap<FGuid, int32> ItemUseReservations;
+
 	/**
 	 * @var LocalBagSlot
 	 * @brief The variable representing the current bag slot in the local inventory.
@@ -150,6 +152,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Inventory|BankPool")
 	void RemoveItem(int32 TopLeftIndex);
+
+	bool ReserveItemUse(const FGuid& Claim, int32 TopLeft, int32 ExpectedItemId);
+	void ReleaseItemUse(const FGuid& Claim);
 
 	UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Inventory|BankPool")
 	void Reorganize();

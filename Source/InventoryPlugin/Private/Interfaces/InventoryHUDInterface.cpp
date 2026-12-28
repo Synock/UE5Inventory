@@ -1167,7 +1167,7 @@ namespace
 //----------------------------------------------------------------------------------------------------------------------
 
 UUserWidget* IInventoryHUDInterface::ShowItemDescriptionPreview(const UInventoryItemBase* Item, const UWidget* SourceWidget,
-                                                                   FVector2D Cursor)
+	FVector2D Cursor, float Durability, float Maximum)
 {
 	if (!Item)
 		return nullptr;
@@ -1182,7 +1182,10 @@ UUserWidget* IInventoryHUDInterface::ShowItemDescriptionPreview(const UInventory
 		return nullptr;
 	}
 
-	IInventoryItemDescriptionWidgetInterface::Execute_InitDescription(Window, Item);
+	if (Maximum > 0.f)
+		IInventoryItemDescriptionWidgetInterface::Execute_InitDescriptionWithDurability(Window, Item, Durability, Maximum);
+	else
+		IInventoryItemDescriptionWidgetInterface::Execute_InitDescription(Window, Item);
 	Window->SetVisibility(ESlateVisibility::HitTestInvisible);
 	Window->SetAlignmentInViewport(FVector2D::ZeroVector);
 

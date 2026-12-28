@@ -428,7 +428,7 @@ public:
 	void DisplayItemDescription(const UInventoryItemBase* Item, float X, float Y);
 	virtual void DisplayItemDescription_Implementation(const UInventoryItemBase* Item, float X, float Y);
 	UUserWidget* ShowItemDescriptionPreview(const UInventoryItemBase* Item, const UWidget* SourceWidget,
-	                                        FVector2D Cursor);
+		FVector2D Cursor, float Durability = 0.f, float Maximum = 0.f);
 	virtual void DisplayItemDescriptionFromSource(const UInventoryItemBase* Item, float X, float Y,
 	                                              const UWidget* SourceWidget);
 

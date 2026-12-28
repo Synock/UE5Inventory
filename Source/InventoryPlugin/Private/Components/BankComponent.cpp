@@ -140,6 +140,44 @@ void UBankComponent::Reorganize_Implementation()
 
 //----------------------------------------------------------------------------------------------------------------------
 
+bool UBankComponent::ReserveItemUse(const FGuid& Claim, int32 TopLeft, int32 ExpectedItemId)
+{
+	if (GetOwnerRole() != ROLE_Authority || !Claim.IsValid() || ItemUseReservations.Contains(Claim))
+		return false;
+
+	for (FMinimalItemStorage& Item : Items)
+	{
+		if (Item.TopLeftID != TopLeft || Item.ItemID != ExpectedItemId || Item.bIsLocked)
+			continue;
+
+		ItemUseReservations.Add(Claim, TopLeft);
+		Item.bIsLocked = true;
+		return true;
+	}
+
+	return false;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UBankComponent::ReleaseItemUse(const FGuid& Claim)
+{
+	int32 TopLeft = INDEX_NONE;
+	if (!ItemUseReservations.RemoveAndCopyValue(Claim, TopLeft))
+		return;
+
+	for (FMinimalItemStorage& Item : Items)
+	{
+		if (Item.TopLeftID == TopLeft)
+		{
+			Item.bIsLocked = false;
+			return;
+		}
+	}
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
 void UBankComponent::RemoveItem(int32 TopLeftIndex)
 {
 	if (GetOwnerRole() != ROLE_Authority)

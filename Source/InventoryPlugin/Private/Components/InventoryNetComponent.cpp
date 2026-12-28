@@ -385,12 +385,14 @@ bool UInventoryNetComponent::Server_TransferCoinTo_Validate(UCoinComponent* Givi
 void UInventoryNetComponent::Server_DropItemFromInventory_Implementation(int32 TopLeft, EBagSlot Slot,
                                                                           FVector DropLocation)
 {
-	HandleDropItemFromInventory(TopLeft, Slot, DropLocation);
+	if (ValidateDropItemFromInventory(TopLeft, Slot, DropLocation))
+		HandleDropItemFromInventory(TopLeft, Slot, DropLocation);
 }
 
 bool UInventoryNetComponent::Server_DropItemFromInventory_Validate(int32 TopLeft, EBagSlot Slot, FVector DropLocation)
 {
-	return ValidateDropItemFromInventory(TopLeft, Slot, DropLocation);
+	const bool bBag = Slot > EBagSlot::Unknown && Slot < EBagSlot::LastValidBag;
+	return TopLeft >= 0 && (bBag || Slot == EBagSlot::BankPool) && !DropLocation.ContainsNaN();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -1004,26 +1006,15 @@ void UInventoryNetComponent::HandleTransferCoinTo(UCoinComponent* GivingComponen
 
 void UInventoryNetComponent::HandleDropItemFromInventory(int32 TopLeft, EBagSlot Slot, FVector DropLocation)
 {
-	// No sensible generic default - game subclass must override to spawn a world actor.
-	UE_LOG(LogInventoryPlugin, Warning,
-	       TEXT(
-		       "UInventoryNetComponent::HandleDropItemFromInventory: No override provided. Item removed but not spawned in world."
-	       ));
-	if (PlayerInterface)
-		PlayerInterface->PlayerRemoveItem(TopLeft, Slot);
+	// A game must provide world placement before the source can be removed.
+	UE_LOG(LogInventoryPlugin, Verbose, TEXT("Ignoring unsupported inventory drop."));
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void UInventoryNetComponent::HandleDropItemFromEquipment(EEquipmentSlot Slot, FVector DropLocation)
 {
-	// No sensible generic default - game subclass must override to spawn a world actor.
-	UE_LOG(LogInventoryPlugin, Warning,
-	       TEXT(
-		       "UInventoryNetComponent::HandleDropItemFromEquipment: No override provided. Item unequipped but not spawned in world."
-	       ));
-	if (IEquipmentInterface* Equipment = GetEquipmentInterface())
-		Equipment->UnequipItem(Slot);
+	UE_LOG(LogInventoryPlugin, Verbose, TEXT("Ignoring unsupported equipment drop."));
 }
 
 //----------------------------------------------------------------------------------------------------------------------
