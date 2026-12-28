@@ -1094,8 +1094,10 @@ void IInventoryPlayerInterface::Server_PlayerAddItemToTrade(int32 ItemID, EBagSl
 
 void IInventoryPlayerInterface::Server_PlayerRemoveItemFromTrade(int32 SlotIndex)
 {
-	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
-		Comp->Server_PlayerRemoveItemFromTrade(SlotIndex);
+	const UTradeComponent* Trade = GetLocalTradeComponent();
+	UInventoryNetComponent* Net = GetInventoryNetComponent();
+	if (Trade && Trade->IsTrading() && Net && Trade->GetOurOffer().Items.IsValidIndex(SlotIndex))
+		Net->Server_PlayerRemoveItemFromTrade(SlotIndex, Trade->GetOurOffer().Items[SlotIndex].ReservationId);
 }
 
 void IInventoryPlayerInterface::Server_PlayerSetTradeCoin(const FCoinValue& CoinAmount)
@@ -1106,8 +1108,10 @@ void IInventoryPlayerInterface::Server_PlayerSetTradeCoin(const FCoinValue& Coin
 
 void IInventoryPlayerInterface::Server_PlayerToggleTradeAcceptance(bool bAccept)
 {
-	if (UInventoryNetComponent* Comp = GetInventoryNetComponent())
-		Comp->Server_PlayerToggleTradeAcceptance(bAccept);
+	const UTradeComponent* Trade = GetLocalTradeComponent();
+	UInventoryNetComponent* Net = GetInventoryNetComponent();
+	if (Trade && Trade->IsTrading() && Net)
+		Net->Server_PlayerToggleTradeAcceptance(bAccept, Trade->GetOfferRevision());
 }
 
 void IInventoryPlayerInterface::Server_PlayerCancelTrade()

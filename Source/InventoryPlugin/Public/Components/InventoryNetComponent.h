@@ -332,13 +332,13 @@ public:
 	void Server_PlayerAddItemToTrade(int32 ItemID, EBagSlot BagSlot, int32 TopLeft);
 
 	UFUNCTION(Server, Reliable, Category = "Inventory|Trade")
-	void Server_PlayerRemoveItemFromTrade(int32 SlotIndex);
+	void Server_PlayerRemoveItemFromTrade(int32 SlotIndex, FGuid ReservationId);
 
 	UFUNCTION(Server, Reliable, WithValidation, Category = "Inventory|Trade")
 	void Server_PlayerSetTradeCoin(const FCoinValue& CoinAmount);
 
 	UFUNCTION(Server, Reliable, Category = "Inventory|Trade")
-	void Server_PlayerToggleTradeAcceptance(bool bAccept);
+	void Server_PlayerToggleTradeAcceptance(bool bAccept, FGuid Revision);
 
 	UFUNCTION(Server, Reliable, Category = "Inventory|Trade")
 	void Server_PlayerCancelTrade();
@@ -407,7 +407,7 @@ protected:
 	virtual void HandlePlayerAddItemToTrade(int32 ItemID, EBagSlot BagSlot, int32 TopLeft);
 	virtual void HandlePlayerRemoveItemFromTrade(int32 SlotIndex);
 	virtual void HandlePlayerSetTradeCoin(const FCoinValue& CoinAmount);
-	virtual void HandlePlayerToggleTradeAcceptance(bool bAccept);
+	virtual void HandlePlayerToggleTradeAcceptance(bool bAccept, FGuid Revision);
 	virtual void HandlePlayerCancelTrade();
 
 	//==================================================================================================================

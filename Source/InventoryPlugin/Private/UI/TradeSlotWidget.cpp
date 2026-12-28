@@ -73,45 +73,21 @@ int32 UTradeSlotWidget::GetCurrentItemID() const
 bool UTradeSlotWidget::NativeOnDrop(const FGeometry& InGeometry, const FDragDropEvent& InDragDropEvent,
                                     UDragDropOperation* InOperation)
 {
-	// Only our slots can accept drops
-	if (!bIsOurSlot || !EnabledSlot)
-		return Super::NativeOnDrop(InGeometry, InDragDropEvent, InOperation);
+	if (!bIsOurSlot || !EnabledSlot || IsLocked() || !InOperation)
+		return false;
 
-	// Check if an ItemWidget is being dropped
-	UItemWidget* DroppedItemWidget = Cast<UItemWidget>(InOperation->Payload);
-	if (!DroppedItemWidget)
-		return Super::NativeOnDrop(InGeometry, InDragDropEvent, InOperation);
+	auto* DroppedItemWidget = Cast<UItemWidget>(InOperation->Payload);
+	if (!IsValid(DroppedItemWidget) || !DroppedItemWidget->GetReferencedItem() ||
+		DroppedItemWidget->IsLocked() || !DroppedItemWidget->IsBelongingToSelf())
+		return false;
 
-	// Check if the item belongs to the player (not from loot, merchant, etc.)
-	if (!DroppedItemWidget->IsBelongingToSelf())
-		return Super::NativeOnDrop(InGeometry, InDragDropEvent, InOperation);
-
-	// Get the item information
 	const int32 ItemID = DroppedItemWidget->GetReferencedItem()->ItemID;
 	const EBagSlot BagSlot = DroppedItemWidget->GetBagID();
 	const int32 TopLeft = DroppedItemWidget->GetTopLeftID();
 
-	// CLIENT-SIDE VALIDATION: Check if item is from equipment slot
 	if (BagSlot == EBagSlot::Unknown)
 	{
-		// Item is equipped - cannot trade
-		// Broadcast error to parent TradeWidget so game side can display message
-		UTradeWidget* ParentTradeWidget = Cast<UTradeWidget>(GetOuter());
-		if (!ParentTradeWidget)
-		{
-			// Try to find it in the widget tree
-			UUserWidget* Parent = GetTypedOuter<UUserWidget>();
-			while (Parent && !ParentTradeWidget)
-			{
-				ParentTradeWidget = Cast<UTradeWidget>(Parent);
-				if (!ParentTradeWidget)
-				{
-					Parent = Parent->GetTypedOuter<UUserWidget>();
-				}
-			}
-		}
-
-		if (ParentTradeWidget)
+		if (auto* ParentTradeWidget = GetTypedOuter<UTradeWidget>())
 		{
 			ParentTradeWidget->OnTradeValidationError.Broadcast(
 				TEXT("You cannot trade equipped items. Unequip the item first."));
@@ -120,7 +96,9 @@ bool UTradeSlotWidget::NativeOnDrop(const FGeometry& InGeometry, const FDragDrop
 		return false; // Reject the drop
 	}
 
-	// Get the player controller
+	if (BagSlot >= EBagSlot::LastValidBag || TopLeft < 0)
+		return false;
+
 	APlayerController* PC = GetOwningPlayer();
 	if (!PC)
 		return Super::NativeOnDrop(InGeometry, InDragDropEvent, InOperation);
@@ -168,10 +146,10 @@ FReply UTradeSlotWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, co
 void UTradeSlotWidget::NativeOnDragDetected(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent,
                                             UDragDropOperation*& OutOperation)
 {
-	Super::NativeOnDragDetected(InGeometry, InMouseEvent, OutOperation);
+	OutOperation = nullptr;
 
 	// Only create drag operation for our own slots with items
-	if (!bIsOurSlot || !GetReferencedItem())
+	if (!bIsOurSlot || IsLocked() || !GetReferencedItem())
 		return;
 
 	// Validate source information
@@ -189,6 +167,9 @@ void UTradeSlotWidget::NativeOnDragDetected(const FGeometry& InGeometry, const F
 
 	// Create an ItemWidget for the drag operation
 	UItemWidget* DraggedItemWidget = CreateWidget<UItemWidget>(PC, UItemWidget::StaticClass());
+	if (!DraggedItemWidget)
+		return;
+
 	if (!DraggedItemWidget)
 		return;
 

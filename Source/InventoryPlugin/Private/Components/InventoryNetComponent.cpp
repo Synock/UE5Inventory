@@ -807,9 +807,15 @@ bool UInventoryNetComponent::Server_PlayerAddItemToTrade_Validate(int32 ItemID, 
 	return ValidatePlayerAddItemToTrade(ItemID, BagSlot, TopLeft);
 }
 
-void UInventoryNetComponent::Server_PlayerRemoveItemFromTrade_Implementation(int32 SlotIndex)
+void UInventoryNetComponent::Server_PlayerRemoveItemFromTrade_Implementation(int32 SlotIndex, FGuid ReservationId)
 {
-	HandlePlayerRemoveItemFromTrade(SlotIndex);
+	const UTradeComponent* Trade = GetTradeComponent();
+	if (!Trade || !Trade->IsTrading() || !Trade->GetOurOffer().Items.IsValidIndex(SlotIndex))
+		return;
+
+	// Removing an earlier entry can move another item into the same slot before this request arrives.
+	if (Trade->GetOurOffer().Items[SlotIndex].ReservationId == ReservationId)
+		HandlePlayerRemoveItemFromTrade(SlotIndex);
 }
 
 void UInventoryNetComponent::Server_PlayerSetTradeCoin_Implementation(const FCoinValue& CoinAmount)
@@ -822,9 +828,9 @@ bool UInventoryNetComponent::Server_PlayerSetTradeCoin_Validate(const FCoinValue
 	return ValidatePlayerSetTradeCoin(CoinAmount);
 }
 
-void UInventoryNetComponent::Server_PlayerToggleTradeAcceptance_Implementation(bool bAccept)
+void UInventoryNetComponent::Server_PlayerToggleTradeAcceptance_Implementation(bool bAccept, FGuid Revision)
 {
-	HandlePlayerToggleTradeAcceptance(bAccept);
+	HandlePlayerToggleTradeAcceptance(bAccept, Revision);
 }
 
 void UInventoryNetComponent::Server_PlayerCancelTrade_Implementation()
@@ -1746,11 +1752,11 @@ void UInventoryNetComponent::HandlePlayerSetTradeCoin(const FCoinValue& CoinAmou
 	// Default: no-op. Override to set coin on trade component.
 }
 
-void UInventoryNetComponent::HandlePlayerToggleTradeAcceptance(bool bAccept)
+void UInventoryNetComponent::HandlePlayerToggleTradeAcceptance(bool bAccept, FGuid Revision)
 {
 	UTradeComponent* Trade = GetTradeComponent();
 	if (Trade && Trade->IsTrading())
-		Trade->SetAcceptance(bAccept);
+		Trade->SetAcceptance(bAccept, Revision);
 }
 
 void UInventoryNetComponent::HandlePlayerCancelTrade()
@@ -1933,6 +1939,17 @@ bool UInventoryNetComponent::ValidateTransferCoinTo(UCoinComponent* GivingCompon
 
 	if (GivingComponent == ReceivingComponent || RemovedCoinValue.IsEmpty())
 		return false;
+
+	if (const UTradeComponent* Trade = PlayerInterface->GetLocalTradeComponent())
+	{
+		const UCoinComponent* Offer = Trade->GetOurCoinComponent();
+		if (GivingComponent == Offer || ReceivingComponent == Offer)
+		{
+			const UCoinComponent* Other = GivingComponent == Offer ? ReceivingComponent : GivingComponent;
+			if (!Trade->IsTrading() || Other != PlayerInterface->GetCoinComponent())
+				return false;
+		}
+	}
 
 	const UCoinComponent* Bank = PlayerInterface->GetBankCoin();
 	if (GivingComponent == Bank || ReceivingComponent == Bank)

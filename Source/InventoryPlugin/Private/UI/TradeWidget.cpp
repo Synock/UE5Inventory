@@ -28,41 +28,20 @@ void UTradeWidget::NativeConstruct()
 		CancelButton->OnClicked.AddDynamic(this, &UTradeWidget::OnCancelButtonClicked);
 	}
 
-	// Initialize slot indices (safe to call multiple times, just sets index values)
-	if (OurSlot0) OurSlot0->InitializeSlot(0, true);
-	if (OurSlot1) OurSlot1->InitializeSlot(1, true);
-	if (OurSlot2) OurSlot2->InitializeSlot(2, true);
-	if (OurSlot3) OurSlot3->InitializeSlot(3, true);
-	if (OurSlot4) OurSlot4->InitializeSlot(4, true);
-	if (OurSlot5) OurSlot5->InitializeSlot(5, true);
-	if (OurSlot6) OurSlot6->InitializeSlot(6, true);
-	if (OurSlot7) OurSlot7->InitializeSlot(7, true);
-
-	if (TheirSlot0) TheirSlot0->InitializeSlot(0, false);
-	if (TheirSlot1) TheirSlot1->InitializeSlot(1, false);
-	if (TheirSlot2) TheirSlot2->InitializeSlot(2, false);
-	if (TheirSlot3) TheirSlot3->InitializeSlot(3, false);
-	if (TheirSlot4) TheirSlot4->InitializeSlot(4, false);
-	if (TheirSlot5) TheirSlot5->InitializeSlot(5, false);
-	if (TheirSlot6) TheirSlot6->InitializeSlot(6, false);
-	if (TheirSlot7) TheirSlot7->InitializeSlot(7, false);
+	for (int32 Index = 0; Index < 8; ++Index)
+	{
+		if (auto* Local = GetOurSlot(Index))
+			Local->InitializeSlot(Index, true);
+		if (auto* Partner = GetTheirSlot(Index))
+			Partner->InitializeSlot(Index, false);
+	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 void UTradeWidget::NativeDestruct()
 {
-	// Unbind delegates
-	if (TradeComponent)
-	{
-		TradeComponent->OnTradeStateChanged.RemoveAll(this);
-		TradeComponent->OnOurItemsChanged.RemoveAll(this);
-		TradeComponent->OnTheirItemsChanged.RemoveAll(this);
-		TradeComponent->OnOurCoinChanged.RemoveAll(this);
-		TradeComponent->OnTheirCoinChanged.RemoveAll(this);
-		TradeComponent->OnAcceptanceChanged.RemoveAll(this);
-	}
-
+	CloseTrade();
 	Super::NativeDestruct();
 }
 
@@ -76,55 +55,13 @@ void UTradeWidget::InitializeTrade(UTradeComponent* InTradeComponent)
 	// Clear any existing trade state first to prevent stale icons
 	CloseTrade();
 
-	// Unbind from old trade component if we're re-initializing
-	if (TradeComponent && TradeComponent != InTradeComponent)
-	{
-		TradeComponent->OnTradeStateChanged.RemoveAll(this);
-		TradeComponent->OnOurItemsChanged.RemoveAll(this);
-		TradeComponent->OnTheirItemsChanged.RemoveAll(this);
-		TradeComponent->OnOurCoinChanged.RemoveAll(this);
-		TradeComponent->OnTheirCoinChanged.RemoveAll(this);
-		TradeComponent->OnAcceptanceChanged.RemoveAll(this);
-	}
-
 	TradeComponent = InTradeComponent;
-
-	// Unbind any existing delegates before binding to prevent duplicate bindings
-	// This is critical because the widget might be reused without being destroyed
-	TradeComponent->OnTradeStateChanged.RemoveAll(this);
-	TradeComponent->OnOurItemsChanged.RemoveAll(this);
-	TradeComponent->OnTheirItemsChanged.RemoveAll(this);
-	TradeComponent->OnOurCoinChanged.RemoveAll(this);
-	TradeComponent->OnTheirCoinChanged.RemoveAll(this);
-	TradeComponent->OnAcceptanceChanged.RemoveAll(this);
-
-	// Now bind to trade component delegates (clean slate)
 	TradeComponent->OnTradeStateChanged.AddDynamic(this, &UTradeWidget::OnTradeStateChanged);
 	TradeComponent->OnOurItemsChanged.AddDynamic(this, &UTradeWidget::OnOurItemsChanged);
 	TradeComponent->OnTheirItemsChanged.AddDynamic(this, &UTradeWidget::OnTheirItemsChanged);
 	TradeComponent->OnOurCoinChanged.AddDynamic(this, &UTradeWidget::OnOurCoinChanged);
 	TradeComponent->OnTheirCoinChanged.AddDynamic(this, &UTradeWidget::OnTheirCoinChanged);
 	TradeComponent->OnAcceptanceChanged.AddDynamic(this, &UTradeWidget::OnAcceptanceChanged);
-
-
-	IInventoryPlayerInterface* OurInventory = GetInventoryInterface();
-	if (OurInventory && OurNameText)
-	{
-		ITradeInterface* OurTradeInterface = Cast<ITradeInterface>(GetOwningPlayer());
-		if (OurTradeInterface)
-		{
-			OurNameText->SetText(FText::FromString(OurTradeInterface->GetTraderName()));
-		}
-	}
-
-	if (TradeComponent->GetTradePartner() && TheirNameText)
-	{
-		IInventoryInterface* TheirTradeInterface = Cast<IInventoryInterface>(TradeComponent->GetTradePartner());
-		if (TheirTradeInterface)
-		{
-			TheirNameText->SetText(FText::FromString(TheirTradeInterface->GetInventoryOwnerName()));
-		}
-	}
 
 	// Initialize our coin display widget with the coin component (allows automatic updates and UI manipulation)
 	if (OurCoinOffer && TradeComponent->GetOurCoinComponent())
@@ -143,6 +80,17 @@ void UTradeWidget::InitializeTrade(UTradeComponent* InTradeComponent)
 
 void UTradeWidget::CloseTrade()
 {
+	if (TradeComponent)
+	{
+		TradeComponent->OnTradeStateChanged.RemoveAll(this);
+		TradeComponent->OnOurItemsChanged.RemoveAll(this);
+		TradeComponent->OnTheirItemsChanged.RemoveAll(this);
+		TradeComponent->OnOurCoinChanged.RemoveAll(this);
+		TradeComponent->OnTheirCoinChanged.RemoveAll(this);
+		TradeComponent->OnAcceptanceChanged.RemoveAll(this);
+		TradeComponent = nullptr;
+	}
+
 	// Clear all item slots to prevent stale icons from showing on next trade
 	for (int32 i = 0; i < 8; ++i)
 	{
@@ -196,8 +144,10 @@ void UTradeWidget::CloseTrade()
 		StatusText->SetText(FText::GetEmpty());
 	}
 
-	// This will be called by the cancel button or when trade completes
-	//RemoveFromParent();
+	if (OurNameText)
+		OurNameText->SetText(FText::GetEmpty());
+	if (TheirNameText)
+		TheirNameText->SetText(FText::GetEmpty());
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -240,7 +190,6 @@ void UTradeWidget::OnCancelButtonClicked()
 		return;
 
 	Inventory->PlayerCancelTrade();
-	CloseTrade();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -255,6 +204,8 @@ void UTradeWidget::OnTradeStateChanged()
 		return;
 	}
 
+	RefreshTheirOffer();
+	RefreshAcceptanceState();
 	RefreshStatusText();
 }
 
@@ -263,7 +214,6 @@ void UTradeWidget::OnTradeStateChanged()
 void UTradeWidget::OnOurItemsChanged()
 {
 	RefreshOurOffer();
-	RefreshStatusText();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -271,7 +221,6 @@ void UTradeWidget::OnOurItemsChanged()
 void UTradeWidget::OnTheirItemsChanged()
 {
 	RefreshTheirOffer();
-	RefreshStatusText();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -360,9 +309,8 @@ void UTradeWidget::RefreshTheirOffer()
 			const UInventoryItemBase* ItemData = UInventoryUtilities::GetItemFromID(
 				TheirOffer.Items[i].ItemID, GetWorld());
 
-			// Get the partner's controller as the owner
 			AActor* PartnerOwner = TradeComponent->GetTradePartner();
-			TradeSlot->SetTradeItem(ItemData, PartnerOwner);
+			TradeSlot->SetTradeItem(ItemData, PartnerOwner, EBagSlot::Unknown, INDEX_NONE, TheirOffer.Items[i].Durability);
 		}
 		else
 		{
@@ -410,14 +358,16 @@ void UTradeWidget::RefreshAcceptanceState()
 	// Update accept button text
 	if (AcceptButtonText)
 	{
-		FString ButtonText = bWeAccepted ? TEXT("Unaccept") : TEXT("Accept");
+		FString ButtonText = bWeAccepted ? TEXT("Withdraw acceptance") : TEXT("Accept");
 		AcceptButtonText->SetText(FText::FromString(ButtonText));
 	}
 
 	// Disable accept button if both accepted (trade will execute)
 	if (AcceptButton)
 	{
-		AcceptButton->SetIsEnabled(!TradeComponent->BothAccepted());
+		const bool bHasOffer = !TradeComponent->GetOurOffer().IsEmpty() || !TradeComponent->GetTheirOffer().IsEmpty();
+		AcceptButton->SetIsEnabled(TradeComponent->GetTradePartner() && TradeComponent->GetOfferRevision().IsValid() &&
+			bHasOffer && !TradeComponent->BothAccepted());
 	}
 }
 
@@ -425,28 +375,38 @@ void UTradeWidget::RefreshAcceptanceState()
 
 void UTradeWidget::RefreshStatusText()
 {
-	if (!StatusText || !TradeComponent)
+	if (!TradeComponent)
 		return;
 
-	if (TradeComponent->BothAccepted())
+	const auto* Trader = Cast<ITradeInterface>(GetOwningPlayer());
+	const auto* Partner = Cast<IInventoryInterface>(TradeComponent->GetTradePartner());
+	if (OurNameText)
+		OurNameText->SetText(FText::FromString(Trader ? Trader->GetTraderName() : TEXT("You")));
+	if (TheirNameText)
+		TheirNameText->SetText(FText::FromString(Partner ? Partner->GetInventoryOwnerName() : TEXT("Trader")));
+
+	const FString Name = TheirNameText ? TheirNameText->GetText().ToString() : TEXT("The other player");
+
+	FString Message = TradeComponent->GetReviewError();
+	if (Message.IsEmpty())
 	{
-		StatusText->SetText(FText::FromString(TEXT("Trade completed!")));
+		if (TradeComponent->BothAccepted())
+			Message = TEXT("Completing trade…");
+		else if (TradeComponent->HaveWeAccepted())
+			Message = FString::Printf(TEXT("Waiting for %s to accept."), *Name);
+		else if (TradeComponent->HaveTheyAccepted())
+			Message = Name + TEXT(" has accepted. Check both offers.");
+		else
+			Message = TEXT("Review both offers before accepting.");
 	}
-	else if (TradeComponent->HaveWeAccepted())
-	{
-		StatusText->SetText(FText::FromString(TEXT("Waiting for other player to accept...")));
-	}
-	else if (TradeComponent->HaveTheyAccepted())
-	{
-		StatusText->SetText(FText::FromString(TEXT("Other player is ready. Accept to complete trade.")));
-	}
-	else
-	{
-		StatusText->SetText(FText::FromString(TEXT("Adjust your offer and click Accept when ready.")));
-	}
+	const FText Status = FText::FromString(Message);
+	if (StatusText)
+		StatusText->SetText(Status);
+	OnTradeReview.ExecuteIfBound(TradeComponent, Status);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
+
 // Helper Functions
 //----------------------------------------------------------------------------------------------------------------------
 

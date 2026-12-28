@@ -1,31 +1,20 @@
 #include "Components/TradeComponent.h"
 #include "Components/TradeReturnRouting.h"
-#include "InventoryPlugin.h"
 
+#include "InventoryPlugin.h"
 #include "InventoryUtilities.h"
-#include "InventoryPlugin.h"
 #include "Interfaces/InventoryPlayerInterface.h"
-#include "InventoryPlugin.h"
 #include "Interfaces/InventoryInterface.h"
-#include "InventoryPlugin.h"
 #include "Interfaces/InventoryHUDInterface.h"
-#include "InventoryPlugin.h"
 #include "Interfaces/TradeInterface.h"
-#include "InventoryPlugin.h"
 #include "Components/CoinComponent.h"
 #include "Components/InventoryComponent.h"
 #include "Components/InventoryDeliveryComponent.h"
-#include "InventoryPlugin.h"
 #include "Components/SphereComponent.h"
-#include "InventoryPlugin.h"
 #include "GameFramework/Character.h"
-#include "InventoryPlugin.h"
 #include "Net/UnrealNetwork.h"
-#include "InventoryPlugin.h"
 #include "GameFramework/PlayerController.h"
-#include "InventoryPlugin.h"
 #include "GameFramework/PlayerState.h"
-#include "InventoryPlugin.h"
 
 UTradeComponent::UTradeComponent()
 {
@@ -52,7 +41,7 @@ void UTradeComponent::BeginPlay()
 	// Bind to our coin offer changes so we can update partner when coins change
 	if (OurCoinOffer)
 	{
-		OurCoinOffer->PurseDispatcher.AddDynamic(this, &UTradeComponent::OnOurCoinOfferChanged);
+		OurCoinOffer->PurseDispatcher_Server.AddUniqueDynamic(this, &UTradeComponent::OnOurCoinOfferChanged);
 	}
 }
 
@@ -77,6 +66,8 @@ void UTradeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
 	// Only replicate to owner - trade state is private to each participant
+	DOREPLIFETIME_CONDITION(UTradeComponent, OfferRevision, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(UTradeComponent, ReviewError, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(UTradeComponent, TradePartner, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(UTradeComponent, OurOffer, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(UTradeComponent, TheirOffer, COND_OwnerOnly);
@@ -139,79 +130,51 @@ void UTradeComponent::OnRep_IsTrading()
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UTradeComponent::OnOurCoinOfferChanged()
+namespace
 {
-	// Only process if we're actively trading
-	if (!bIsTrading)
-		return;
-
-	// On client: notify server via RPC
-	if (!GetOwner()->HasAuthority())
+	bool SameCoins(const FCoinValue& A, const FCoinValue& B)
 	{
-		Server_NotifyCoinOfferChanged();
-		return;
-	}
-	OnEscrowChanged.Broadcast();
-
-	// On server: process the change
-	// Get current coin value
-	FCoinValue CurrentCoinValue = OurCoinOffer ? OurCoinOffer->GetCoinValue() : FCoinValue();
-
-	// Calculate the difference to determine if coins were added or removed
-	float CurrentTotal = CurrentCoinValue.ToFloat();
-	float PreviousTotal = PreviousCoinValue.ToFloat();
-
-	if (CurrentTotal != PreviousTotal)
-	{
-		// Determine if coins were added or removed
-		bool bCoinsAdded = CurrentTotal > PreviousTotal;
-		FCoinValue DifferenceCoin;
-
-		if (bCoinsAdded)
-		{
-			// Coins were added - calculate the difference
-			DifferenceCoin.PlatinumPieces = CurrentCoinValue.PlatinumPieces - PreviousCoinValue.PlatinumPieces;
-			DifferenceCoin.GoldPieces = CurrentCoinValue.GoldPieces - PreviousCoinValue.GoldPieces;
-			DifferenceCoin.SilverPieces = CurrentCoinValue.SilverPieces - PreviousCoinValue.SilverPieces;
-			DifferenceCoin.CopperPieces = CurrentCoinValue.CopperPieces - PreviousCoinValue.CopperPieces;
-		}
-		else
-		{
-			// Coins were removed - calculate the difference
-			DifferenceCoin.PlatinumPieces = PreviousCoinValue.PlatinumPieces - CurrentCoinValue.PlatinumPieces;
-			DifferenceCoin.GoldPieces = PreviousCoinValue.GoldPieces - CurrentCoinValue.GoldPieces;
-			DifferenceCoin.SilverPieces = PreviousCoinValue.SilverPieces - CurrentCoinValue.SilverPieces;
-			DifferenceCoin.CopperPieces = PreviousCoinValue.CopperPieces - CurrentCoinValue.CopperPieces;
-		}
-
-		// Broadcast notification to both players
-		FString PlayerName = GetOwnerPlayerName();
-		BroadcastTradeNotification(PlayerName, nullptr, DifferenceCoin, bCoinsAdded, false, true);
-
-		// Update tracking
-		PreviousCoinValue = CurrentCoinValue;
+		return A.CopperPieces == B.CopperPieces && A.SilverPieces == B.SilverPieces &&
+			A.GoldPieces == B.GoldPieces && A.PlatinumPieces == B.PlatinumPieces;
 	}
 
-	// Reset acceptance when coin offer changes
-	OurOffer.bAccepted = false;
-	TheirOffer.bAccepted = false;
+//----------------------------------------------------------------------------------------------------------------------
 
-	// Update partner's view with current coin value
-	if (UTradeComponent* PartnerComponent = GetPartnerTradeComponent())
+	bool CanCredit(const UCoinComponent* Purse, const FCoinValue& Amount)
 	{
-		PartnerComponent->UpdatePartnerOffer(OurOffer);
+		if (!Purse || !Amount.IsNonNegative())
+			return false;
+
+		const FCoinValue& Balance = Purse->GetCoinValue();
+		return Balance.CopperPieces <= MAX_int32 - Amount.CopperPieces &&
+			Balance.SilverPieces <= MAX_int32 - Amount.SilverPieces &&
+			Balance.GoldPieces <= MAX_int32 - Amount.GoldPieces &&
+			Balance.PlatinumPieces <= MAX_int32 - Amount.PlatinumPieces;
 	}
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UTradeComponent::Server_NotifyCoinOfferChanged_Implementation()
+void UTradeComponent::OnOurCoinOfferChanged()
 {
-	// Server received notification from client that coins changed
-	// Trigger the same logic as if it happened on server
-	OnOurCoinOfferChanged();
-}
+	if (!bIsTrading || !GetOwner()->HasAuthority() || !OurCoinOffer)
+		return;
 
+	const FCoinValue Current = OurCoinOffer->GetCoinValue();
+	const FCoinValue Previous = OurOffer.CoinOffer;
+	if (SameCoins(Current, Previous))
+		return;
+
+	OurOffer.CoinOffer = Current;
+	OfferChanged();
+	const bool bAdded = Current.ToCopperValue() > Previous.ToCopperValue();
+	const FCoinValue& Larger = bAdded ? Current : Previous;
+	const FCoinValue& Smaller = bAdded ? Previous : Current;
+	const FCoinValue Difference(Larger.CopperPieces - Smaller.CopperPieces, Larger.SilverPieces - Smaller.SilverPieces,
+		Larger.GoldPieces - Smaller.GoldPieces, Larger.PlatinumPieces - Smaller.PlatinumPieces);
+	if (Difference.IsNonNegative())
+		BroadcastTradeNotification(GetOwnerPlayerName(), nullptr, Difference, bAdded, false, true);
+}
 
 //----------------------------------------------------------------------------------------------------------------------
 // Server-Only Trade Management
@@ -221,18 +184,16 @@ void UTradeComponent::Server_NotifyCoinOfferChanged_Implementation()
 
 bool UTradeComponent::StartTrade(ACharacter* OtherTrader)
 {
-	// Server authority check
-	if (!GetOwner()->HasAuthority())
+	auto* CurrentPC = Cast<APlayerController>(GetOwner());
+	auto* Trader = Cast<ITradeInterface>(CurrentPC);
+	APawn* SelfActor = CurrentPC ? CurrentPC->GetPawn() : nullptr;
+	if (!CurrentPC || !CurrentPC->HasAuthority() || bIsTrading || !Trader || !Trader->CanTrade() ||
+		!IsValid(SelfActor) || !IsValid(OtherTrader) || SelfActor == OtherTrader ||
+		FVector::DistSquared(SelfActor->GetActorLocation(), OtherTrader->GetActorLocation()) > FMath::Square(MaxTradeDistance))
 		return false;
 
-	// Already trading
-	if (bIsTrading)
-		return false;
-
-	APlayerController* OtherTraderController = Cast<APlayerController>(OtherTrader->GetController());
-
-	// Invalid partner
-	if (!OtherTrader || OtherTraderController == GetOwner())
+	auto* OtherTraderController = Cast<APlayerController>(OtherTrader->GetController());
+	if (!OtherTraderController || OtherTraderController == CurrentPC || OtherTraderController->GetPawn() != OtherTrader)
 		return false;
 
 	// Check if other trader can trade
@@ -259,18 +220,17 @@ bool UTradeComponent::StartTrade(ACharacter* OtherTrader)
 		OtherTradeComponent->ResetTradeState(true);
 	}
 
-	// Initialize trade state
+	if (!OurOffer.IsEmpty() || !OtherTradeComponent->OurOffer.IsEmpty() || !OurCoinOffer ||
+		!OtherTradeComponent->OurCoinOffer || OurCoinOffer->HasContent() || OtherTradeComponent->OurCoinOffer->HasContent())
+		return false;
+
 	TradePartner = OtherTrader;
+	PartnerTrade = OtherTradeComponent;
 	bIsTrading = true;
-	PreviousCoinValue = FCoinValue(); // Reset coin tracking
-
-	APlayerController* CurrentPC = Cast<APlayerController>(GetOwner());
-	AActor* SelfActor = CurrentPC->GetPawn();
-
-	// Initialize partner's trade state
 	OtherTradeComponent->TradePartner = SelfActor;
+	OtherTradeComponent->PartnerTrade = this;
 	OtherTradeComponent->bIsTrading = true;
-	OtherTradeComponent->PreviousCoinValue = FCoinValue(); // Reset partner's coin tracking
+	OfferChanged();
 
 	// Create and setup interaction sphere for distance detection (server only)
 	if (ACharacter* OwnerCharacter = Cast<ACharacter>(SelfActor))
@@ -327,13 +287,6 @@ void UTradeComponent::CancelTrade()
 	if (!GetOwner()->HasAuthority())
 		return;
 
-	if (!bIsTrading || !TradePartner)
-	{
-		ResetTradeState();
-		return;
-	}
-
-	// Notify partner to reset (which will return their items)
 	if (UTradeComponent* PartnerComponent = GetPartnerTradeComponent())
 	{
 		PartnerComponent->ResetTradeState();
@@ -357,21 +310,17 @@ bool UTradeComponent::AddItemToOffer(int32 ItemID, EBagSlot BagSlot, int32 TopLe
 	if (OurOffer.Items.Num() >= 8)
 		return false;
 
-	// Cannot trade items from equipment slots (bags attached to equipment are OK)
-	if (BagSlot == EBagSlot::Unknown)
-	{
-		UE_LOG(LogInventoryPlugin, Warning, TEXT("TradeComponent: Cannot add item from equipment slot to trade"));
+	if (BagSlot <= EBagSlot::Unknown || BagSlot >= EBagSlot::LastValidBag || TopLeft < 0)
 		return false;
-	}
 
-	// Validate we own this item
 	IInventoryPlayerInterface* InventoryInterface = GetInventoryInterface();
-	if (!InventoryInterface)
+	if (!InventoryInterface || !InventoryInterface->GetInventoryComponent() || !GetPartnerTradeComponent())
 		return false;
 
-	int32 ActualItemID = InventoryInterface->PlayerGetItem(TopLeft, BagSlot);
+	const int32 ActualItemID = InventoryInterface->PlayerGetItem(TopLeft, BagSlot);
 	if (ActualItemID != ItemID)
 		return false;
+
 	UInventoryComponent* Inventory = InventoryInterface->GetInventoryComponent();
 	const UInventoryItemBase* ItemDefinition = UInventoryUtilities::GetItemFromID(ItemID, GetOwner()->GetWorld());
 	if (!Inventory || !ItemDefinition)
@@ -386,30 +335,23 @@ bool UTradeComponent::AddItemToOffer(int32 ItemID, EBagSlot BagSlot, int32 TopLe
 
 	const float EffectiveWeight = Inventory->GetEffectiveItemWeight(BagSlot, ItemDefinition);
 	const float ItemDurability = InventoryInterface->PlayerRemoveItem(TopLeft, BagSlot);
+	if (Inventory->GetItemAtIndex(BagSlot, TopLeft) == ItemID)
+		return false;
+
 	const FGuid ReservationId = FGuid::NewGuid();
 	if (!Inventory->ReserveItemFootprint(ReservationId, BagSlot, ItemDefinition, TopLeft))
 	{
 		InventoryInterface->PlayerAddItemWithDurability(TopLeft, BagSlot, ItemID, ItemDurability);
 		return false;
 	}
-	// Add to offer
-	OurOffer.Items.Add(FTradeItemSlot(ItemID, BagSlot, TopLeft, ItemDurability, ReservationId, EffectiveWeight));
-	OnEscrowChanged.Broadcast();
 
-	// Reset acceptance when offer changes
-	OurOffer.bAccepted = false;
-	TheirOffer.bAccepted = false;
+	OurOffer.Items.Add(FTradeItemSlot(ItemID, BagSlot, TopLeft, ItemDurability, ReservationId, EffectiveWeight));
+	OfferChanged();
 
 	// Broadcast notification to both players
 	UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(ItemID, GetOwner()->GetWorld());
 	FString PlayerName = GetOwnerPlayerName();
 	BroadcastTradeNotification(PlayerName, Item, FCoinValue(), true, true, true);
-
-	// Update partner's view
-	if (UTradeComponent* PartnerComponent = GetPartnerTradeComponent())
-	{
-		PartnerComponent->UpdatePartnerOffer(OurOffer);
-	}
 
 	return true;
 }
@@ -435,139 +377,111 @@ bool UTradeComponent::RemoveItemFromOffer(int32 SlotIndex)
 		return false;
 
 	OurOffer.Items.RemoveAt(SlotIndex);
-	OnEscrowChanged.Broadcast();
-
-	// Reset acceptance when offer changes
-	OurOffer.bAccepted = false;
-	TheirOffer.bAccepted = false;
+	OfferChanged();
 
 	// Broadcast notification to both players
 	UInventoryItemBase* Item = UInventoryUtilities::GetItemFromID(RemovedItemID, GetOwner()->GetWorld());
 	FString PlayerName = GetOwnerPlayerName();
 	BroadcastTradeNotification(PlayerName, Item, FCoinValue(), false, true, true);
 
-	// Update partner's view
-	if (UTradeComponent* PartnerComponent = GetPartnerTradeComponent())
-	{
-		PartnerComponent->UpdatePartnerOffer(OurOffer);
-	}
-
 	return true;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UTradeComponent::SetAcceptance(bool bAccept)
+void UTradeComponent::OfferChanged()
 {
-	if (!GetOwner()->HasAuthority())
+	UTradeComponent* Partner = GetPartnerTradeComponent();
+	if (!Partner)
 		return;
 
-	if (!bIsTrading)
-		return;
-
-	OurOffer.bAccepted = bAccept;
-
-	// Update partner's view
-	if (UTradeComponent* PartnerComponent = GetPartnerTradeComponent())
-	{
-		PartnerComponent->UpdatePartnerOffer(OurOffer);
-	}
-
-	// If both accepted, execute trade
-	if (BothAccepted())
-	{
-		ExecuteTrade();
-	}
+	OfferRevision = FGuid::NewGuid();
+	Partner->OfferRevision = OfferRevision;
+	ReviewError.Reset();
+	Partner->ReviewError.Reset();
+	OurOffer.bAccepted = false;
+	Partner->OurOffer.bAccepted = false;
+	TheirOffer = Partner->OurOffer;
+	Partner->TheirOffer = OurOffer;
+	OnEscrowChanged.Broadcast();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
-void UTradeComponent::UpdatePartnerOffer(const FTradeOffer& PartnerOffer)
+void UTradeComponent::RejectExchange(const FString& Reason)
 {
-	if (!GetOwner()->HasAuthority())
+	OfferChanged();
+	ReviewError = Reason;
+	if (UTradeComponent* Partner = GetPartnerTradeComponent())
+		Partner->ReviewError = Reason;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+
+void UTradeComponent::SetAcceptance(bool bAccept, FGuid Revision)
+{
+	if (!GetOwner()->HasAuthority() || !bIsTrading || !Revision.IsValid() || Revision != OfferRevision)
 		return;
 
-	TheirOffer = PartnerOffer;
-
-	// Sync the coin value from the partner's OurCoinOffer component to our TheirOffer.CoinOffer
-	UTradeComponent* PartnerComponent = GetPartnerTradeComponent();
-	if (PartnerComponent && PartnerComponent->OurCoinOffer)
+	UTradeComponent* Partner = GetPartnerTradeComponent();
+	if (!Partner || Partner->OfferRevision != Revision)
 	{
-		TheirOffer.CoinOffer = PartnerComponent->OurCoinOffer->GetCoinValue();
+		CancelTrade();
+		return;
 	}
 
-	// When partner changes their offer, reset our acceptance
-	if (!PartnerOffer.bAccepted && OurOffer.bAccepted)
-	{
-		OurOffer.bAccepted = false;
-	}
+	if (bAccept && OurOffer.IsEmpty() && TheirOffer.IsEmpty())
+		return;
+
+	ReviewError.Reset();
+	Partner->ReviewError.Reset();
+	OurOffer.bAccepted = bAccept;
+	Partner->TheirOffer.bAccepted = bAccept;
+	if (BothAccepted())
+		ExecuteTrade();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
 
 bool UTradeComponent::ExecuteTrade()
 {
-	if (!GetOwner()->HasAuthority())
+	if (!GetOwner()->HasAuthority() || !bIsTrading || !BothAccepted())
 		return false;
 
-	if (!bIsTrading || !TradePartner)
-		return false;
-
-	// Both must have accepted
-	if (!BothAccepted())
-		return false;
-
-	// Validate distance first - if too far, cancel trade and notify
-	if (!ValidateTradeDistance())
+	UTradeComponent* PartnerComponent = GetPartnerTradeComponent();
+	const auto* Controller = Cast<APlayerController>(GetOwner());
+	const auto* OtherController = PartnerComponent ? Cast<APlayerController>(PartnerComponent->GetOwner()) : nullptr;
+	if (!Controller || !OtherController || !PartnerComponent->BothAccepted() || PartnerComponent->OfferRevision != OfferRevision ||
+		!IsValid(TradePartner) || !IsValid(PartnerComponent->TradePartner) ||
+		OtherController->GetPawn() != TradePartner || Controller->GetPawn() != PartnerComponent->TradePartner)
 	{
-		// Get partner component to notify them as well
-		UTradeComponent* PartnerComponent = GetPartnerTradeComponent();
-
-		FString CancellationReason = TEXT("Trade cancelled: You are too far away from your trade partner.");
-
-		// Broadcast to local player (owner of this component)
-		if (APlayerController* PC = Cast<APlayerController>(GetOwner()))
-		{
-			OnTradeCancelled.Broadcast(PC, CancellationReason);
-		}
-
-		// Broadcast to partner
-		if (PartnerComponent)
-		{
-			ACharacter* PartnerCharacter = Cast<ACharacter>(TradePartner);
-			APlayerController* PartnerPC = PartnerCharacter ? Cast<APlayerController>(PartnerCharacter->GetController()) : nullptr;
-			if (PartnerPC)
-			{
-				PartnerComponent->OnTradeCancelled.Broadcast(PartnerPC, CancellationReason);
-			}
-		}
-
-		// Cancel the trade and return items
 		CancelTrade();
 		return false;
 	}
 
-	// Validate our side
-	if (!ValidateOurItems() || !ValidateOurCoin())
+	if (!ValidateTradeDistance())
+	{
+		CancelForDistance();
 		return false;
+	}
 
-	// Get partner component
-	UTradeComponent* PartnerComponent = GetPartnerTradeComponent();
-	if (!PartnerComponent)
-		return false;
-
-	// Validate their side
-	if (!PartnerComponent->ValidateOurItems() || !PartnerComponent->ValidateOurCoin())
-		return false;
-
-	ACharacter* PartnerCharacter = Cast<ACharacter>(TradePartner);
-	APlayerController* PartnerController = PartnerCharacter ? Cast<APlayerController>(PartnerCharacter->GetController()) : nullptr;
-	// Validate space - check if both players can receive all items
 	IInventoryPlayerInterface* OurInventory = GetInventoryInterface();
-	IInventoryPlayerInterface* TheirInventory = Cast<IInventoryPlayerInterface>(PartnerController);
-
-	if (!OurInventory || !TheirInventory)
+	IInventoryPlayerInterface* TheirInventory = PartnerComponent->GetInventoryInterface();
+	if (!OurInventory || !TheirInventory || !OurInventory->GetInventoryComponent() ||
+		!TheirInventory->GetInventoryComponent() || !ValidateOurItems() || !PartnerComponent->ValidateOurItems())
+	{
+		RejectExchange(TEXT("Cannot deliver these items. Review both offers."));
 		return false;
+	}
+
+	UCoinComponent* OurCoin = OurInventory->GetCoinComponent();
+	UCoinComponent* TheirCoin = TheirInventory->GetCoinComponent();
+	if (!ValidateOurCoin() || !PartnerComponent->ValidateOurCoin() ||
+		!CanCredit(OurCoin, TheirOffer.CoinOffer) || !CanCredit(TheirCoin, OurOffer.CoinOffer))
+	{
+		RejectExchange(TEXT("Cannot transfer these coins. Check both purses."));
+		return false;
+	}
 
 	// Outgoing items already occupy their source capacity through reservations. During a successful exchange those
 	// cells become available, so release both sides only for the synchronous plan/commit window.
@@ -596,21 +510,20 @@ bool UTradeComponent::ExecuteTrade()
 	TArray<FInventoryDeliveryDestination> TheirIncomingPlacements;
 	const auto RejectForCapacity = [this, PartnerComponent]()
 	{
-		RestoreOfferReservations();
-		PartnerComponent->RestoreOfferReservations();
-		OurOffer.bAccepted = false;
-		PartnerComponent->OurOffer.bAccepted = false;
-		PartnerComponent->UpdatePartnerOffer(OurOffer);
-		UpdatePartnerOffer(PartnerComponent->OurOffer);
-		const FString Message = TEXT("Trade could not complete: one player does not have enough inventory space.");
-		if (APlayerController* PC = Cast<APlayerController>(GetOwner()))
-			OnTradeCancelled.Broadcast(PC, Message);
-		if (APlayerController* PartnerPC = Cast<APlayerController>(PartnerComponent->GetOwner()))
-			PartnerComponent->OnTradeCancelled.Broadcast(PartnerPC, Message);
+		const bool bRestored = RestoreOfferReservations();
+		const bool bPartnerRestored = PartnerComponent->RestoreOfferReservations();
+		if (!bRestored || !bPartnerRestored)
+		{
+			CancelTrade();
+			return;
+		}
+		RejectExchange(TEXT("Not enough inventory space to complete this trade."));
 	};
 
-	if (!OurInventory->GetInventoryComponent()->FindPlacementsForItems(TheirItems, OurIncomingPlacements) ||
-		!TheirInventory->GetInventoryComponent()->FindPlacementsForItems(OurItems, TheirIncomingPlacements))
+	if (OurItems.Num() != OurOffer.Items.Num() || TheirItems.Num() != TheirOffer.Items.Num() ||
+		!OurInventory->GetInventoryComponent()->FindPlacementsForItems(TheirItems, OurIncomingPlacements) ||
+		!TheirInventory->GetInventoryComponent()->FindPlacementsForItems(OurItems, TheirIncomingPlacements) ||
+		OurIncomingPlacements.Num() != TheirItems.Num() || TheirIncomingPlacements.Num() != OurItems.Num())
 	{
 		RejectForCapacity();
 		return false;
@@ -669,28 +582,13 @@ bool UTradeComponent::ExecuteTrade()
 		return false;
 	}
 
-	// 3. Transfer coins
-	UCoinComponent* OurCoin = OurInventory->GetCoinComponent();
-	UCoinComponent* TheirCoin = TheirInventory->GetCoinComponent();
+	if (!OurOffer.CoinOffer.IsEmpty())
+		TheirCoin->AddCoins(OurOffer.CoinOffer);
+	if (!TheirOffer.CoinOffer.IsEmpty())
+		OurCoin->AddCoins(TheirOffer.CoinOffer);
 
-	if (OurCoin && TheirCoin)
-	{
-		// Transfer our offered coins from OurCoinOffer component to their main purse
-		if (OurCoinOffer && OurCoinOffer->HasContent())
-		{
-			FCoinValue OurOfferedCoins = OurCoinOffer->GetCoinValue();
-			TheirCoin->AddCoins(OurOfferedCoins);
-			// OurCoinOffer will be cleared in ResetTradeState
-		}
-
-		// Transfer their offered coins from TheirOffer.CoinOffer to our main purse
-		if (!TheirOffer.CoinOffer.IsEmpty())
-		{
-			OurCoin->AddCoins(TheirOffer.CoinOffer);
-		}
-	}
-
-	// 4. Clean up trade session (don't return items since trade was successful)
+	OnTradeCompleted.Broadcast();
+	PartnerComponent->OnTradeCompleted.Broadcast();
 	ResetTradeState(false);
 	PartnerComponent->ResetTradeState(false);
 
@@ -703,11 +601,15 @@ bool UTradeComponent::ExecuteTrade()
 
 bool UTradeComponent::ValidateOurItems() const
 {
-	// Items are already removed from inventory when added to trade offer
-	// Just validate that all items in our offer are valid (non-zero ItemID)
+	IInventoryPlayerInterface* Player = GetInventoryInterface();
+	const UInventoryComponent* Inventory = Player ? Player->GetInventoryComponentConst() : nullptr;
+	if (!Inventory || OurOffer.Items.Num() > 8)
+		return false;
+
 	for (const FTradeItemSlot& ItemSlot : OurOffer.Items)
 	{
-		if (ItemSlot.ItemID <= 0 || !UInventoryUtilities::GetItemFromID(ItemSlot.ItemID, GetWorld()))
+		if (!ItemSlot.IsValid() || !Inventory->HasItemFootprintReservation(ItemSlot.ReservationId) || !FMath::IsFinite(ItemSlot.Durability) ||
+			!UInventoryUtilities::GetItemFromID(ItemSlot.ItemID, GetWorld()))
 			return false;
 	}
 
@@ -718,11 +620,8 @@ bool UTradeComponent::ValidateOurItems() const
 
 bool UTradeComponent::ValidateOurCoin() const
 {
-	if (!OurCoinOffer || !OurCoinOffer->HasContent())
-		return true; // No coins offered, valid
-
-	// Coins are in OurCoinOffer component which was already validated when added
-	return true;
+	return OurCoinOffer && OurOffer.CoinOffer.IsNonNegative() &&
+		SameCoins(OurCoinOffer->GetCoinValue(), OurOffer.CoinOffer);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -806,30 +705,18 @@ void UTradeComponent::OnTradePartnerExitSphere(UPrimitiveComponent* OverlappedCo
 	if (OtherActor != TradePartner)
 		return;
 
-	// Trade partner has moved outside the sphere radius
-	FString CancellationReason = TEXT("Trade cancelled: You moved too far away from your trade partner.");
+	if (!ValidateTradeDistance())
+		CancelForDistance();
+}
 
-	// Get partner component for notification
-	UTradeComponent* PartnerComponent = GetPartnerTradeComponent();
+//----------------------------------------------------------------------------------------------------------------------
 
-	// Broadcast to local player (owner of this component)
-	if (APlayerController* PC = Cast<APlayerController>(GetOwner()))
-	{
-		OnTradeCancelled.Broadcast(PC, CancellationReason);
-	}
-
-	// Broadcast to partner
-	if (PartnerComponent)
-	{
-		ACharacter* PartnerCharacter = Cast<ACharacter>(TradePartner);
-		APlayerController* PartnerPC = PartnerCharacter ? Cast<APlayerController>(PartnerCharacter->GetController()) : nullptr;
-		if (PartnerPC)
-		{
-			PartnerComponent->OnTradeCancelled.Broadcast(PartnerPC, CancellationReason);
-		}
-	}
-
-	// Cancel the trade and return items
+void UTradeComponent::CancelForDistance()
+{
+	const FString Reason = TEXT("Trade cancelled. You are too far apart.");
+	OnTradeCancelled.Broadcast(Cast<APlayerController>(GetOwner()), Reason);
+	if (UTradeComponent* Partner = GetPartnerTradeComponent())
+		Partner->OnTradeCancelled.Broadcast(Cast<APlayerController>(Partner->GetOwner()), Reason);
 	CancelTrade();
 }
 
@@ -846,27 +733,12 @@ IInventoryPlayerInterface* UTradeComponent::GetInventoryInterface() const
 
 UTradeComponent* UTradeComponent::GetPartnerTradeComponent() const
 {
-	if (!TradePartner || !IsValid(TradePartner))
+	// Keep the other controller reachable during unpossession, but never cancel a later session.
+	UTradeComponent* Partner = PartnerTrade.Get();
+	if (!Partner || !Partner->bIsTrading || Partner->PartnerTrade.Get() != this)
 		return nullptr;
 
-	// TradePartner is a Character/Pawn, need to get the controller
-	ACharacter* PartnerCharacter = Cast<ACharacter>(TradePartner);
-	if (!PartnerCharacter || !IsValid(PartnerCharacter))
-		return nullptr;
-
-	APlayerController* PartnerController = Cast<APlayerController>(PartnerCharacter->GetController());
-	if (!PartnerController || !IsValid(PartnerController))
-		return nullptr;
-
-	ITradeInterface* PartnerInterface = Cast<ITradeInterface>(PartnerController);
-	if (!PartnerInterface)
-		return nullptr;
-
-	UTradeComponent* PartnerComponent = PartnerInterface->GetTradeComponent();
-	if (!PartnerComponent || !IsValid(PartnerComponent))
-		return nullptr;
-
-	return PartnerComponent;
+	return Partner;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -894,32 +766,33 @@ void UTradeComponent::ResetTradeState(bool bReturnItems)
 	}
 
 	TradePartner = nullptr;
+	PartnerTrade.Reset();
+	OurOffer.bAccepted = false;
+	OfferRevision.Invalidate();
+	ReviewError.Reset();
 	if (!bReturnItems || OurOffer.Items.IsEmpty())
 		OurOffer.Reset();
-	OnEscrowChanged.Broadcast();
 	TheirOffer.Reset();
 	bIsTrading = false;
-
-	// Clear our coin offer component
-	if (OurCoinOffer)
+	if (OurCoinOffer && OurCoinOffer->HasContent())
 	{
-		// If returning items (trade canceled), coins in OurCoinOffer need to be returned to player
-		// But OurCoinOffer already contains the coins (they were moved there when offering)
-		// So we just need to move them back to the main purse
-		if (bReturnItems && OurCoinOffer->HasContent())
+		if (bReturnItems)
 		{
-			IInventoryPlayerInterface* InventoryInterface = GetInventoryInterface();
-			if (InventoryInterface)
+			IInventoryPlayerInterface* Inventory = GetInventoryInterface();
+			UCoinComponent* Purse = Inventory ? Inventory->GetCoinComponent() : nullptr;
+			if (!CanCredit(Purse, OurCoinOffer->GetCoinValue()))
 			{
-				InventoryInterface->GetCoinComponent()->AddCoins(OurCoinOffer->GetCoinValue());
+				UE_LOG(LogInventoryPlugin, Error, TEXT("Trade refund retained in escrow. Cannot credit %s."), *GetNameSafe(GetOwner()));
+				return;
 			}
+			Purse->AddCoins(OurCoinOffer->GetCoinValue());
 		}
 		OurCoinOffer->ClearPurse();
 	}
-
-	// Reset coin tracking
-	PreviousCoinValue = FCoinValue();
+	OnEscrowChanged.Broadcast();
 }
+
+//----------------------------------------------------------------------------------------------------------------------
 
 bool UTradeComponent::ReturnEscrowedItem(const FTradeItemSlot& ItemSlot)
 {

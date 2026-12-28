@@ -207,6 +207,9 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Trade|Events")
 	FOnTradeValidationError OnTradeValidationError;
 
+	DECLARE_DELEGATE_TwoParams(FOnTradeReview, UTradeComponent*, const FText&);
+	FOnTradeReview OnTradeReview;
+
 	//------------------------------------------------------------------------------------------------------------------
 	// Public Methods
 	//------------------------------------------------------------------------------------------------------------------

@@ -10,6 +10,7 @@ class IInventoryPlayerInterface;
 class UCoinComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTradeStateChangedDelegate);
+DECLARE_MULTICAST_DELEGATE(FOnTradeCompleted);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTradeItemsChangedDelegate);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTradeCoinChangedDelegate);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTradeAcceptanceChangedDelegate);
@@ -139,8 +140,14 @@ protected:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Trade")
 	UCoinComponent* OurCoinOffer = nullptr;
 
-	// Track previous coin value to detect add/remove operations
-	FCoinValue PreviousCoinValue;
+	// Both traders must accept the same snapshot, including the two purses.
+	UPROPERTY(ReplicatedUsing=OnRep_OurOffer)
+	FGuid OfferRevision;
+
+	UPROPERTY(ReplicatedUsing=OnRep_OurOffer)
+	FString ReviewError;
+
+	TWeakObjectPtr<UTradeComponent> PartnerTrade;
 
 
 	//------------------------------------------------------------------------------------------------------------------
@@ -163,9 +170,9 @@ protected:
 	UFUNCTION()
 	void OnOurCoinOfferChanged();
 
-	// Server RPC to notify of coin changes
-	UFUNCTION(Server, Reliable)
-	void Server_NotifyCoinOfferChanged();
+	void OfferChanged();
+	void RejectExchange(const FString& Reason);
+	void CancelForDistance();
 
 
 public:
@@ -175,6 +182,8 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "Trade")
 	FOnTradeStateChangedDelegate OnTradeStateChanged;
+
+	FOnTradeCompleted OnTradeCompleted;
 
 	UPROPERTY(BlueprintAssignable, Category = "Trade")
 	FOnTradeItemsChangedDelegate OnOurItemsChanged;
@@ -284,17 +293,9 @@ public:
 	 */
 	bool RemoveItemFromOffer(int32 SlotIndex);
 
-	/**
-	 * @brief Toggle our acceptance of the current trade (server-only)
-	 * @param bAccept True to accept, false to unaccept
-	 */
-	void SetAcceptance(bool bAccept);
-
-	/**
-	 * @brief Update the partner's offer (called by their controller, server-only)
-	 * @param PartnerOffer Their complete offer
-	 */
-	void UpdatePartnerOffer(const FTradeOffer& PartnerOffer);
+	FGuid GetOfferRevision() const { return OfferRevision; }
+	const FString& GetReviewError() const { return ReviewError; }
+	void SetAcceptance(bool bAccept, FGuid Revision);
 
 	/**
 	 * @brief Execute the trade (server-only, called when both accepted)
