@@ -194,7 +194,8 @@ void UItemBaseWidget::DisplayBookText(const FPointerEvent& InMouseEvent)
 		if (APlayerController* PlayerController = GetOwningPlayer())
 			PlayerController->GetMousePosition(MouseX, MouseY);
 
-		PC->GetInventoryHUDInterface()->DisplayBookTextFromSource(Item, MouseX, MouseY, this);
+		if (IInventoryHUDInterface* HUD = PC->GetInventoryHUDInterface())
+			HUD->DisplayBookTextFromSource(Item, MouseX, MouseY, this);
 	}
 }
 

@@ -781,11 +781,12 @@ void IInventoryHUDInterface::DisplayBookTextFromSource(const UInventoryItemBase*
 	if (const UUserWidget* AsWidget = Cast<UUserWidget>(SelfObject))
 		PC = AsWidget->GetOwningPlayer();
 
-	// Resolve pages first so we can pick the right widget class
-	TArray<FBookPage> Pages;
-	bool bImplementsBook = Item->GetClass()->ImplementsInterface(UInventoryItemBookInterface::StaticClass());
-	if (bImplementsBook)
-		Pages = IInventoryItemBookInterface::Execute_GetBookPages(Item);
+	if (!PC || !Item->Implements<UInventoryItemBookInterface>())
+		return;
+
+	const TArray<FBookPage> Pages = IInventoryItemBookInterface::Execute_GetBookPages(Item);
+	if (Pages.IsEmpty())
+		return;
 
 	// Single-page notes use GetNoteWidgetClass() if provided, fall back to GetBookWidgetClass()
 	const bool bSinglePage = Pages.Num() <= 1;
@@ -819,22 +820,17 @@ void IInventoryHUDInterface::DisplayBookTextFromSource(const UInventoryItemBase*
 
 	IInventoryBookWidgetInterface::Execute_SetupUI(Widget);
 
-	if (bImplementsBook)
-	{
-		IInventoryBookWidgetInterface::Execute_SetTitle(Widget, IInventoryItemBookInterface::Execute_GetBookTitle(Item));
-		if (bSinglePage)
-			IInventoryBookWidgetInterface::Execute_SetText(Widget, Pages.IsEmpty() ? FText::GetEmpty() : Pages[0].Content);
-		else
-			IInventoryBookWidgetInterface::Execute_SetPages(Widget, Pages);
-	}
-
-	float MouseX = X, MouseY = Y;
-	if (PC)
-		PC->GetMousePosition(MouseX, MouseY);
+	FText Title = IInventoryItemBookInterface::Execute_GetBookTitle(Item);
+	if (Title.IsEmptyOrWhitespace())
+		Title = FText::FromString(Item->GetItemName());
+	BookWidget->OpenDocument(Item->GetItemID(), Title, Pages);
 
 	InventoryWindowLayering::AddToViewportAboveSource(Widget, SourceWidget, 5);
-	Widget->SetAlignmentInViewport(FVector2D(0.5f, 0.5f));
-	Widget->SetPositionInViewport(FVector2D(MouseX, MouseY), true);
+	Widget->ForceLayoutPrepass();
+	const FVector2D Size = Widget->GetDesiredSize() * UWidgetLayoutLibrary::GetViewportScale(Widget);
+	ApplyWindowViewportPosition(Widget, FVector2D(X, Y) - Size * 0.5f);
+	if (Widget->IsFocusable())
+		Widget->SetUserFocus(PC);
 }
 
 //----------------------------------------------------------------------------------------------------------------------

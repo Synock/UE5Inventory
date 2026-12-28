@@ -25,6 +25,14 @@ struct INVENTORYPLUGIN_API FBookPage
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Book", meta=(MultiLine=true))
 	FText Content;
 
+	/** Use italic body text for single-sheet correspondence. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Book")
+	bool bItalicNote = false;
+
+	/** Titled book pages can start with an ornamental initial. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Book")
+	bool bDecorativeInitial = true;
+
 	/** Optional image for this page */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Book")
 	TObjectPtr<UTexture2D> Image;

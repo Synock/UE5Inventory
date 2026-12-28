@@ -33,6 +33,17 @@ public:
 	void SetupUI();
 	virtual void SetupUI_Implementation() {}
 
+	// Keep the text-only path for older note widgets.
+	virtual void OpenDocument(int32 ItemID, const FText& Title, const TArray<FBookPage>& Pages)
+	{
+		UObject* Widget = Cast<UObject>(this);
+		Execute_SetTitle(Widget, Title);
+		if (Pages.Num() == 1)
+			Execute_SetText(Widget, Pages[0].Content);
+		else
+			Execute_SetPages(Widget, Pages);
+	}
+
 	/** Set the main body text of the book. Supports rich text markup. */
 	UFUNCTION(BlueprintCallable, BlueprintNativeEvent, Category = "Inventory|Book|UI")
 	void SetText(const FText& Content);
