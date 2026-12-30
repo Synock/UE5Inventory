@@ -6,7 +6,7 @@ class UItemWidget;
 
 namespace InventoryGridGeometry
 {
-	inline bool HasDivider(const UItemWidget* First, const UItemWidget* Second)
+	inline bool IsForegroundDivider(const UItemWidget* First, const UItemWidget* Second)
 	{
 		// Adjacent copies can have the same item ID, but each placement has its own widget.
 		return !First || First != Second;
@@ -15,8 +15,8 @@ namespace InventoryGridGeometry
 	inline bool HasIntersection(const UItemWidget* TopLeft, const UItemWidget* TopRight,
 		const UItemWidget* BottomLeft, const UItemWidget* BottomRight)
 	{
-		return HasDivider(TopLeft, TopRight) && HasDivider(BottomLeft, BottomRight) &&
-			HasDivider(TopLeft, BottomLeft) && HasDivider(TopRight, BottomRight);
+		return IsForegroundDivider(TopLeft, TopRight) && IsForegroundDivider(BottomLeft, BottomRight) &&
+			IsForegroundDivider(TopLeft, BottomLeft) && IsForegroundDivider(TopRight, BottomRight);
 	}
 
 	inline float DividerWidth(float Scale)

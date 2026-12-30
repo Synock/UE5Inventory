@@ -1070,7 +1070,19 @@ void UInventoryGridWidget::DrawGrid(FPaintContext& Context, const FVector2D& Ori
 		return ItemGrid.IsValidIndex(Index) ? ItemGrid[Index].Get() : nullptr;
 	};
 
-	// Each cell owns its top and left edges. A shared item suppresses the intervening edge.
+	// The canvas starts above the grid backing and below the item artwork. Keep internal
+	// seams there so only the transparent parts of a multi-cell icon reveal them.
+	const auto Canvas = GridCanvasPanel ? GridCanvasPanel->GetCachedWidget() : nullptr;
+	const int32 CanvasLayer = Canvas ? Canvas->GetPersistentState().LayerId : GridLayer;
+	FLinearColor InnerDivider = Style.Divider;
+	InnerDivider.A *= .65f;
+	auto DrawDivider = [&](const UItemWidget* Item, const UItemWidget* Neighbor, float X, float Y, float W, float H)
+	{
+		const bool bForeground = InventoryGridGeometry::IsForegroundDivider(Item, Neighbor);
+		DrawBox(bForeground ? GridLayer : CanvasLayer, X, Y, W, H, bForeground ? Style.Divider : InnerDivider);
+	};
+
+	// Each cell owns its top and left edges.
 	for (int32 Row = 0; Row < Height; ++Row)
 	{
 		for (int32 Column = 0; Column < Width; ++Column)
@@ -1079,10 +1091,10 @@ void UInventoryGridWidget::DrawGrid(FPaintContext& Context, const FVector2D& Ori
 			const UItemWidget* Item = ItemAt(Index);
 			const float X = Column * TileSize;
 			const float Y = Row * TileSize;
-			if (Column && InventoryGridGeometry::HasDivider(Item, ItemAt(Index - 1)))
-				DrawBox(GridLayer, X - Line * .5f, Y, Line, TileSize, Style.Divider);
-			if (Row && InventoryGridGeometry::HasDivider(Item, ItemAt(Index - Width)))
-				DrawBox(GridLayer, X, Y - Line * .5f, TileSize, Line, Style.Divider);
+			if (Column)
+				DrawDivider(Item, ItemAt(Index - 1), X - Line * .5f, Y, Line, TileSize);
+			if (Row)
+				DrawDivider(Item, ItemAt(Index - Width), X, Y - Line * .5f, TileSize, Line);
 
 			if (Column && Row && InventoryGridGeometry::HasIntersection(
 				ItemAt(Index - Width - 1), ItemAt(Index - Width), ItemAt(Index - 1), Item))

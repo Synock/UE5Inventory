@@ -98,10 +98,10 @@ bool FInventoryGridDividerTest::RunTest(const FString& Parameters)
 	const auto* Second = NewObject<UItemWidget>();
 
 	using namespace InventoryGridGeometry;
-	TestTrue(TEXT("Empty cells keep a shared edge"), HasDivider(nullptr, nullptr));
-	TestTrue(TEXT("An item keeps its outer edge"), HasDivider(First, nullptr));
-	TestTrue(TEXT("Distinct placements remain separate"), HasDivider(First, Second));
-	TestFalse(TEXT("No edge crosses one footprint"), HasDivider(First, First));
+	TestTrue(TEXT("Empty cells keep a shared edge"), IsForegroundDivider(nullptr, nullptr));
+	TestTrue(TEXT("An item keeps its outer edge"), IsForegroundDivider(First, nullptr));
+	TestTrue(TEXT("Distinct placements remain separate"), IsForegroundDivider(First, Second));
+	TestFalse(TEXT("Interior dividers sit behind the icon"), IsForegroundDivider(First, First));
 
 	TestTrue(TEXT("Empty crossing"), HasIntersection(nullptr, nullptr, nullptr, nullptr));
 	TestTrue(TEXT("Adjacent placements meet at a crossing"), HasIntersection(First, Second, nullptr, nullptr));
